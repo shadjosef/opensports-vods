@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "opensports-vods",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": false,
+    "logs": {
+      "enabled": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  },
+  "vars": {
+    "ADDON_NAME": "OpenSports",
+    "CATALOG_CACHE_TTL_SECONDS": "600",
+    "ALLOW_MULTI_TENANT": "false"
+  }
+}
