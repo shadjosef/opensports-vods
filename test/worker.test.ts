@@ -193,14 +193,19 @@ describe("Sports parsers — international fixtures, combat disambiguation & mot
     expect(ncaa.cleanTitle).toBe("UConn Huskies vs Virginia Cavaliers");
     expect(ncaa.league).toBe("NCAA BASKETBALL");
 
-    // Wrestling filter must not drop MMA fighters like Rampage Jackson
+    // Wrestling filter must not drop MMA fighters like Rampage Jackson; reject video games / non-fight junk
     expect(isWrestling("WWE Wrestlepalooza 2026 NF iNT HEEL")).toBe(true);
     expect(isWrestling("UFC Rampage Jackson vs Rashad Evans")).toBe(false);
     expect(isUfcOrMma("UFC Rampage Jackson vs Rashad Evans")).toBe(true);
+    expect(isUfcOrMma("UFC 4")).toBe(false);
+    expect(isUfcOrMma("UFC 2026 Ultimate Undisputed Championship")).toBe(false);
 
-    // Boxing filter must not grab UFC fighters like Weili Zhang or Francis Ngannou
+    // Boxing filter must not grab UFC fighters, magazines, or music albums
     expect(isBoxing("UFC 312 Weili Zhang vs Tatiana Suarez")).toBe(false);
+    expect(isBoxing("[ WebToolTip com ] Boxing News Vol 82 No 09, 2026")).toBe(false);
+    expect(isBoxing("[Pop Rock, New Wave] Haircut One Hundred Boxing The Compass 2026")).toBe(false);
     expect(isBoxing("Boxing 2026 12 13 Tim Tszyu vs Erislandy Lara 1080p25")).toBe(true);
+    expect(parseCombatEvent("UFC Fight Night Prochazka vs Stirling 21 11 2026", "ufc", "2026").isoDate).toBe("2026-11-21");
 
     // UFC Main Card and Prelims + no bogus year fabrication
     const fn270 = parseCombatEvent("UFC Fight Night 270 Main Card and Prelims", "ufc", "2026");

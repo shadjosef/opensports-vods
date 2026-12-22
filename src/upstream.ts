@@ -76,7 +76,7 @@ function buildArtParams(spec: ArtUrlSpec): URLSearchParams {
   if (spec.color1) params.set("h1", spec.color1);
   if (spec.color2) params.set("h2", spec.color2);
   if (spec.leagueLogoCode) params.set("lg", spec.leagueLogoCode);
-  params.set("v", "7");
+  params.set("v", "8");
   return params;
 }
 
@@ -301,7 +301,7 @@ function buildUfcArt(
 
   let badge = p.league;
   let topLine = cleaned.replace(/[’‘]/g, "'") || p.cleanTitle;
-  const ppvSplit = topLine.match(/^(UFC\s+\d{2,4})\b[^:]*:\s*(.+)$/i);
+  const ppvSplit = topLine.match(/^(UFC\s+(?:Freedom\s+)?\d{2,4})\b[^:]*:\s*(.+)$/i);
   const fnSplit = !ppvSplit
     ? topLine.match(/^(UFC\s+Fight\s+Night|Noche\s+UFC)(?:\s+\d{2,4})?\s*[:\-]\s*(.+)$/i)
     : null;
@@ -466,7 +466,7 @@ export function mergeAndEnrichUfcCandidates(
     if (!isUfcOrMma(m.name) && !m.id.startsWith("sports-replay:")) continue;
     if (!SAFE_UFC_SUB_ID_RE.test(m.id)) continue;
     const parsed = parseCombatEvent(m.name, "ufc", m.releaseInfo);
-    const espn = lookupEspnUfcEvent(calendar, m.name);
+    const espn = lookupEspnUfcEvent(calendar, m.name, parsed.isoDate);
     candidates.push({ id: m.id, rawName: m.name, parsed, espn });
   }
 
@@ -542,10 +542,11 @@ export function mergeAndEnrichUfcCandidates(
     const ranked = [...bucket].sort((a, b) => {
       const score = (x: RawUfcCandidate): number => {
         let s = 0;
-        if (!x.parsed.isFrench) s += 100;
+        if (!x.parsed.isFrench && !x.parsed.isRussian) s += 100;
         if (x.parsed.cardSegment !== "PRELIMS" && x.parsed.cardSegment !== "EARLY PRELIMS") s += 40;
         if (x.parsed.cardSegment === "MAIN + PRELIMS") s += 10;
-        if (x.id.startsWith("mf")) s += 8;
+        if (x.id.startsWith("tt")) s += 12;
+        else if (x.id.startsWith("mf")) s += 8;
         if (x.parsed.home && x.parsed.away) s += 5;
         return s;
       };
@@ -564,14 +565,15 @@ export function mergeAndEnrichUfcCandidates(
       (r) => r.parsed.cardSegment !== "PRELIMS" && r.parsed.cardSegment !== "EARLY PRELIMS",
     );
     const isFrenchOnly = ranked.every((r) => r.parsed.isFrench);
+    const isRussianOnly = ranked.every((r) => r.parsed.isRussian);
     const cardSegment = hasMainOrFull ? undefined : best.parsed.cardSegment;
 
     const isoDate = espn?.isoDate ?? ranked.find((r) => r.parsed.isoDate)?.parsed.isoDate;
     const date = formatShortDate(isoDate);
-    const baseTitle = espn?.label ?? best.parsed.cleanTitle.replace(/\s*\((?:Prelims|Early Prelims|FR)\)/gi, "").trim();
+    const baseTitle = espn?.label ?? best.parsed.cleanTitle.replace(/\s*\((?:Prelims|Early Prelims|FR|RU)\)/gi, "").trim();
     const titleSuffix = [
       cardSegment === "PRELIMS" ? "(Prelims)" : cardSegment === "EARLY PRELIMS" ? "(Early Prelims)" : null,
-      isFrenchOnly ? "(FR)" : null,
+      isFrenchOnly ? "(FR)" : isRussianOnly ? "(RU)" : null,
     ]
       .filter(Boolean)
       .join(" ");
@@ -602,22 +604,35 @@ export function mergeAndEnrichUfcCandidates(
 }
 
 export async function getUfcCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): Promise<StremioMeta[]> {
-  const mfPromise = (async (): Promise<CatalogPayload | null> => {
-    if (!cfg.sportsAioBase) return null;
+  const mfPromise = (async (): Promise<StremioMeta[]> => {
+    if (!cfg.sportsAioBase) return [];
     const disc = await discoverUpstreamCatalogs(cfg.sportsAioBase, ctx);
-    if (!disc.fightingCatalogId) return null;
-    const path = disc.fightingHasUfcGenre
-      ? `/catalog/movie/${encodeURIComponent(disc.fightingCatalogId)}/genre=UFC.json`
-      : `/catalog/movie/${encodeURIComponent(disc.fightingCatalogId)}.json`;
-    return fetchJsonSafe<CatalogPayload>(
-      buildUpstreamUrl(cfg.sportsAioBase, path),
-      "mf:ufc",
-      cfg.cacheTtlSeconds,
-      ctx,
+    if (!disc.fightingCatalogId) return [];
+    const cid = encodeURIComponent(disc.fightingCatalogId);
+    // Fetch BOTH unfiltered fighting pages (skip=0,100,200 where newer untagged UFC events live)
+    // AND genre=UFC when advertised, in parallel!
+    const paths: Array<{ path: string; tag: string }> = [
+      { path: `/catalog/movie/${cid}.json`, tag: "mf:fighting_0" },
+      { path: `/catalog/movie/${cid}/skip=100.json`, tag: "mf:fighting_100" },
+      { path: `/catalog/movie/${cid}/skip=200.json`, tag: "mf:fighting_200" },
+    ];
+    if (disc.fightingHasUfcGenre) {
+      paths.push({ path: `/catalog/movie/${cid}/genre=UFC.json`, tag: "mf:ufc" });
+    }
+    const pages = await Promise.all(
+      paths.map((p) =>
+        fetchJsonSafe<CatalogPayload>(
+          buildUpstreamUrl(cfg.sportsAioBase!, p.path),
+          p.tag,
+          cfg.cacheTtlSeconds,
+          ctx,
+        ),
+      ),
     );
+    return pages.flatMap((p) => p?.metas ?? []);
   })();
 
-  const [mfUfc, srMma, ufcCalendar] = await Promise.all([
+  const [mfMetas, srMma, ufcCalendar] = await Promise.all([
     mfPromise,
     cfg.sportsReplayBase
       ? fetchJsonSafe<CatalogPayload>(
@@ -630,7 +645,7 @@ export async function getUfcCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): 
     getEspnUfcCalendar(ctx),
   ]);
 
-  const combined = [...(srMma?.metas ?? []), ...(mfUfc?.metas ?? [])];
+  const combined = [...(srMma?.metas ?? []), ...mfMetas];
   const merged = mergeAndEnrichUfcCandidates(combined, ufcCalendar, cfg.excludeWrestling);
 
   return merged.map((ev) => {
@@ -656,37 +671,49 @@ export async function getUfcCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): 
 }
 
 export async function getBoxingCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): Promise<StremioMeta[]> {
-  let mfAll: CatalogPayload | null = null;
-  if (cfg.sportsAioBase) {
+  const mfPromise = (async (): Promise<StremioMeta[]> => {
+    if (!cfg.sportsAioBase) return [];
     const disc = await discoverUpstreamCatalogs(cfg.sportsAioBase, ctx);
-    if (disc.fightingCatalogId) {
-      mfAll = await fetchJsonSafe<CatalogPayload>(
-        buildUpstreamUrl(cfg.sportsAioBase, `/catalog/movie/${encodeURIComponent(disc.fightingCatalogId)}.json`),
-        "mf:fighting_all",
+    if (!disc.fightingCatalogId) return [];
+    const cid = encodeURIComponent(disc.fightingCatalogId);
+    const [p0, p100] = await Promise.all([
+      fetchJsonSafe<CatalogPayload>(
+        buildUpstreamUrl(cfg.sportsAioBase, `/catalog/movie/${cid}.json`),
+        "mf:fighting_0",
         cfg.cacheTtlSeconds,
         ctx,
-      );
-    }
-  }
+      ),
+      fetchJsonSafe<CatalogPayload>(
+        buildUpstreamUrl(cfg.sportsAioBase, `/catalog/movie/${cid}/skip=100.json`),
+        "mf:fighting_100",
+        cfg.cacheTtlSeconds,
+        ctx,
+      ),
+    ]);
+    return [...(p0?.metas ?? []), ...(p100?.metas ?? [])];
+  })();
 
-  const srBox = cfg.sportsReplayBase
-    ? await fetchJsonSafe<CatalogPayload>(
-        buildUpstreamUrl(cfg.sportsReplayBase, "/catalog/movie/boxing.json"),
-        "sr:boxing",
-        cfg.cacheTtlSeconds,
-        ctx,
-      )
-    : null;
+  const [mfAllMetas, srBox] = await Promise.all([
+    mfPromise,
+    cfg.sportsReplayBase
+      ? fetchJsonSafe<CatalogPayload>(
+          buildUpstreamUrl(cfg.sportsReplayBase, "/catalog/movie/boxing.json"),
+          "sr:boxing",
+          cfg.cacheTtlSeconds,
+          ctx,
+        )
+      : Promise.resolve(null),
+  ]);
 
   const combined = [
     ...(srBox?.metas ?? []),
-    ...(mfAll?.metas ?? []).filter((m) => isBoxing(m.name) && (!cfg.excludeWrestling || !isWrestling(m.name))),
+    ...mfAllMetas.filter((m) => isBoxing(m.name) && (!cfg.excludeWrestling || !isWrestling(m.name))),
   ];
   const seen = new Set<string>();
   const out: { meta: StremioMeta; priority: number; sortTs: number }[] = [];
 
   for (const m of combined) {
-    if (!m.name) continue;
+    if (!m.name || !isBoxing(m.name)) continue;
     if (cfg.excludeWrestling && isWrestling(m.name)) continue;
     const p = parseCombatEvent(m.name, "boxing", m.releaseInfo);
     const dedupKey = p.cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -723,8 +750,8 @@ export async function getBoxingCatalog(cfg: RuntimeConfig, ctx: ExecutionContext
   }
 
   out.sort((a, b) => {
-    if (b.priority !== a.priority) return b.priority - a.priority;
     if (b.sortTs !== a.sortTs) return b.sortTs - a.sortTs;
+    if (b.priority !== a.priority) return b.priority - a.priority;
     return a.meta.name.localeCompare(b.meta.name);
   });
   return out.map((x) => x.meta);
@@ -1406,16 +1433,23 @@ export async function resolveStreams(
         const is4k = /\b(2160p|4k|uhd)\b/.test(hay);
         const is1080 = /\b1080p\b/.test(hay);
         const is720 = /\b720p\b/.test(hay);
+        const hasEnglish = /\b(english|eng)\b|🇬🇧|🇺🇸/.test(hay);
         const isForeign =
-          /\b(french|truefrench|vostfr|czech|russian|spanish|german|polish)\b/.test(hay) &&
-          !/\benglish\b/.test(hay);
+          (/\b(french|truefrench|vff|vfq|vostfr|czech|russian|rus|ru|rutor|spanish|german|polish)\b|🇷🇺|🇫🇷|🇪🇸|🇩🇪|🇵🇱|🇨🇿/.test(
+            hay,
+          ) ||
+            /[\u0400-\u04ff]/.test(rawText)) &&
+          !hasEnglish;
+        const isPressOrClip = /\b(press\s*conf|weigh[\s-]?in|embedded|countdown|конференция)\b/i.test(rawText);
         const isPrelimsOnly = /\bprelims\b/.test(hay) && !/\bmain\b/.test(hay);
         if (isCached) rank += 35;
         else if (isUncached) rank -= 15;
+        if (hasEnglish) rank += 15;
         if (is4k) rank += 12;
         else if (is1080) rank += 8;
         else if (is720) rank += 3;
         if (isForeign) rank -= 80;
+        if (isPressOrClip) rank -= 45;
         if (isPrelimsOnly) rank -= 25;
         combined.push({ stream: s, rank, order: order++ });
       }

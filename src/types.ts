@@ -113,6 +113,7 @@ export interface ParsedMatch {
   ppvNumber?: number;
   fightNightNumber?: number;
   isFrench?: boolean;
+  isRussian?: boolean;
   description: string;
   priority: number;
 }

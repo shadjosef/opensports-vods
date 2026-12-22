@@ -635,10 +635,20 @@ function fighterTokensMatch(a: string, b: string): boolean {
 export function lookupEspnUfcEvent(
   calendar: EspnUfcEvent[],
   rawTitle: string,
+  parsedIsoDate?: string,
 ): EspnUfcEvent | null {
   if (!calendar.length || !rawTitle) return null;
+  if (/\b(bjj|road\s+to\s+ufc|contender\s+series|one\s+friday|fame\s+mma|prime\s+mma)\b/i.test(rawTitle)) {
+    return null;
+  }
   const isQueryFn = /\bfight\s+night\b/i.test(rawTitle);
   if (!isQueryFn) {
+    const freedomMatch = rawTitle.match(/\bufc\s+freedom\s+(\d{2,4})\b/i);
+    if (freedomMatch) {
+      const target = `ufc freedom ${freedomMatch[1]}`;
+      const hit = calendar.find((e) => e.label.toLowerCase().includes(target));
+      if (hit) return hit;
+    }
     const ppvMatch = rawTitle.match(/\bufc\s+(\d{2,4})\b/i);
     if (ppvMatch) {
       const ppvNum = Number(ppvMatch[1]);
@@ -650,7 +660,7 @@ export function lookupEspnUfcEvent(
   const queryTokens = extractUfcFighterTokens(rawTitle);
   if (queryTokens.length < 2) return null;
 
-  const yearHint = rawTitle.match(/\b(202\d)\b/)?.[1];
+  const yearHint = parsedIsoDate?.slice(0, 4) ?? rawTitle.match(/\b(202\d)\b/)?.[1];
   let best: EspnUfcEvent | null = null;
   let bestScore = 0;
 
@@ -671,7 +681,24 @@ export function lookupEspnUfcEvent(
       best = ev;
     }
   }
-  return best;
+  if (best) return best;
+
+  // Date-anchored late-replacement fallback (±1 day + at least 1 matching fighter surname)
+  if (parsedIsoDate) {
+    const targetMs = Date.parse(`${parsedIsoDate}T00:00:00Z`);
+    if (Number.isFinite(targetMs)) {
+      for (const ev of calendar) {
+        const evMs = Date.parse(`${ev.isoDate}T00:00:00Z`);
+        if (Math.abs(evMs - targetMs) <= 86400_000) {
+          const anyFighterMatch = ev.fighterTokens.some((et) =>
+            queryTokens.some((qt) => fighterTokensMatch(qt, et)),
+          );
+          if (anyFighterMatch) return ev;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 export function inferDomainAndThemeFromLeague(league?: string, sport?: string): {

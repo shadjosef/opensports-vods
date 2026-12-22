@@ -82,12 +82,16 @@ export function isWrestling(text: string): boolean {
 
 export function isUfcOrMma(text: string): boolean {
   if (isWrestling(text)) return false;
+  if (/\b(ea\s+sports\s+ufc|ultimate\s+undisputed\s+championship)\b/i.test(text)) return false;
+  if (/^\s*ufc\s+\d{1,2}\s*$/i.test(text)) return false;
   return UFC_MMA_RE.test(text);
 }
 
 export function isBoxing(text: string): boolean {
   if (isWrestling(text)) return false;
   if (/\b(ufc|mma|pfl|bellator)\b/i.test(text)) return false;
+  if (/\b(boxing\s+news\s+vol|webtooltip|pop\s+rock|new\s+wave|beyblade)\b/i.test(text)) return false;
+  if (/[\u3040-\u9fff]/.test(text) && !/\bvs\.?\b/i.test(text)) return false;
   return BOXING_RE.test(text);
 }
 
@@ -97,7 +101,7 @@ export function cleanRawNoise(raw: string): string {
     .replace(/\bdownload\s+free\b/gi, "")
     .replace(/\bfree\s+download\b/gi, "")
     .replace(
-      /\b(2160p|1080p\d*|720p\d*|480p|uhd|fhd|web[-\s]?dl|webrip|hdtv|iptv|h264|x264|h265|x265|hevc|60fps|50fps|30fps|25fps|aac\d*|nf\s+hfr|int\s+heel|heel|tjet|sathack|matchtv|1tv|yt\s+tj)\b/gi,
+      /\b(2160p|1080[pрi]\d*(?:ppv)?|720[pрi]\d*|480p|uhd|fhd|hlg|web[-\s]?dl|webrip|hdtv|iptv|netflix|h264|x264|h265|x265|hevc|60fps|50fps|30fps|25fps|aac\d*|nf\s+hfr|nf\s+int\s+napl|int\s+heel|heel|tjet|sathack|matchtv|1tv|yt\s+tj|notag|nva|jff|darksport|megusta|pootled|fight\s+bb|fp|мосгортранс|матч)\b/gi,
       "",
     )
     .replace(/\s{2,}/g, " ")
@@ -273,10 +277,13 @@ export function parseHockeyMatch(rawName: string, releaseInfo?: string): ParsedM
 }
 
 export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", releaseInfo?: string): ParsedMatch {
-  const isFrench = /\b(truefrench|french)\b/i.test(rawName);
+  const isFrench = /\b(truefrench|french|vff|vfq|vostfr)\b/i.test(rawName);
+  const isRussianOnly =
+    (/\b(ru|rus|russian|матч|мосгортранс)\b/i.test(rawName) || /[\u0400-\u04ff]/.test(rawName)) &&
+    !/\b(en|eng|english)\b/i.test(rawName);
 
   let cardSegment: ParsedMatch["cardSegment"];
-  if (/\bmain\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims\b/i.test(rawName)) {
+  if (/\b(main\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims|prelims\s+(?:(?:and|&|\+)\s+)?main)\b/i.test(rawName)) {
     cardSegment = "MAIN + PRELIMS";
   } else if (/\bearly\s+prelims\b/i.test(rawName)) {
     cardSegment = "EARLY PRELIMS";
@@ -286,26 +293,37 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
     cardSegment = "MAIN CARD";
   }
 
+  // Extract explicit YYYY-MM-DD OR DD-MM-YYYY date from title or releaseInfo
+  const ymdMatch = rawName.match(/\b(20\d{2})[\s.-](0[1-9]|1[0-2])[\s.-](0[1-9]|[12]\d|3[01])\b/);
+  const dmyMatch = !ymdMatch
+    ? rawName.match(/\b(0[1-9]|[12]\d|3[01])[\s.-](0[1-9]|1[0-2])[\s.-](20\d{2})\b/)
+    : null;
+  const isoDate = ymdMatch
+    ? `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}`
+    : dmyMatch
+      ? `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`
+      : releaseInfo?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+
   let working = cleanRawNoise(rawName)
-    .replace(/\b(truefrench|french|multi|vostfr)\b/gi, "")
+    .replace(/\b(truefrench|french|vff|vfq|multi|vostfr|ru\s+en|ru|rus|en)\b/gi, "")
     .replace(/\b20\d{2}[\s.-]\d{2}[\s.-]\d{2}\b/g, "")
-    .replace(/\bmain\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims\b/gi, "")
+    .replace(/\b\d{2}[\s.-]\d{2}[\s.-]20\d{2}\b/g, "")
+    .replace(/\b(main\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims|prelims\s+(?:(?:and|&|\+)\s+)?main)\b/gi, "")
+    .replace(/\bprelims\s+and\b/gi, "")
     .replace(/\bearly\s+prelims\b/gi, "")
     .replace(/\bprelims\b/gi, "")
     .replace(/\bmain\s+card\b/gi, "")
+    .replace(/\bmain\b/gi, "")
     .replace(/\bfull\s+(?:card|event)\b/gi, "")
     .replace(/\b(?:ppv|vo)\b/gi, "")
+    .replace(/\b2\s+0\b/g, "")
+    .replace(/^mma\s+(?=ufc\b)/i, "")
+    .replace(/^boxing\s+(?:20\d{2}\s+)?/i, "")
     .replace(/\s+20\d{2}\s*$/g, "")
-    .replace(/^boxing\s+/i, "")
+    .replace(/([a-z]{3,})vs\b/gi, "$1 vs")
     .replace(/\s{2,}/g, " ")
     .replace(/^[\s\-:|–]+|[\s\-:|–]+$/g, "")
     .trim();
-
-  // Extract explicit YYYY-MM-DD date from title or releaseInfo — never fabricate a year when absent
-  const dateMatch = rawName.match(/\b(20\d{2})[\s.-](\d{2})[\s.-](\d{2})\b/);
-  const isoDate = dateMatch
-    ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`
-    : releaseInfo?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
 
   // Extract numbered UFC event rank for grouping & fallback sorting
   let eventNumber: number | undefined;
@@ -323,19 +341,20 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
       if (w === "ufc") return "UFC";
       if (w === "mma") return "MMA";
       if (w === "pfl") return "PFL";
+      if (w === "bjj") return "BJJ";
       return a.toUpperCase() + b.toLowerCase();
     })
     .replace(/\bO\s+Malley\b/gi, "O'Malley");
 
   const suffix = [
     cardSegment === "PRELIMS" ? "(Prelims)" : cardSegment === "EARLY PRELIMS" ? "(Early Prelims)" : null,
-    isFrench ? "(FR)" : null,
+    isFrench ? "(FR)" : isRussianOnly ? "(RU)" : null,
   ]
     .filter(Boolean)
     .join(" ");
   const cleanTitle = suffix ? `${working} ${suffix}`.trim() : working;
   const matchup = splitMatchup(
-    working.replace(/^UFC\s+(?:Fight\s+Night\s*\d*|Road\s+to\s+UFC\s*\d*|\d+)\s*[:\-]?\s*/i, ""),
+    working.replace(/^UFC\s+(?:Fight\s+Night\s*\d*|Road\s+to\s+UFC\s*\d*|BJJ\s*\d*|\d+)\s*[:\-]?\s*/i, ""),
     false,
   );
   const date = formatShortDate(isoDate);
@@ -353,8 +372,9 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
     ppvNumber,
     fightNightNumber,
     isFrench,
+    isRussian: isRussianOnly,
     description: `${league}${date ? ` · ${date}` : ""} — Full Event Replay.`,
-    priority: isFrench ? 40 : 90,
+    priority: isFrench || isRussianOnly ? 40 : 90,
   };
 }
 
