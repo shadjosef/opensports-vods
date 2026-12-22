@@ -7,8 +7,11 @@ import {
   lookupEuroleagueClubVisual,
   lookupTeamVisual,
   resolveEspnEventMeta,
+  resolveOfficialUfcArtwork,
   type EspnUfcEvent,
+  type OfficialUfcArtwork,
   type SportDomain,
+  type SubrequestBudget,
   type TeamIndex,
 } from "./espn";
 import {
@@ -76,7 +79,7 @@ function buildArtParams(spec: ArtUrlSpec): URLSearchParams {
   if (spec.color1) params.set("h1", spec.color1);
   if (spec.color2) params.set("h2", spec.color2);
   if (spec.leagueLogoCode) params.set("lg", spec.leagueLogoCode);
-  params.set("v", "8");
+  params.set("v", "10");
   return params;
 }
 
@@ -125,9 +128,11 @@ async function hashShort(input: string): Promise<string> {
     .join("");
 }
 
+const jsonMemCache = new Map<string, { data: unknown; exp: number }>();
+
 /**
  * Fetches JSON from an upstream manifest with strict redirect blocking, response size caps,
- * and optional short-lived edge caching (never used for personalized stream payloads).
+ * and optional short-lived in-isolate + edge caching (never used for personalized stream payloads).
  */
 async function fetchJsonSafe<T>(
   url: string,
@@ -137,16 +142,26 @@ async function fetchJsonSafe<T>(
 ): Promise<T | null> {
   const cache = caches.default;
   let cacheReq: Request | null = null;
+  let memKey: string | null = null;
+  const now = Date.now();
 
   if (ttlSeconds > 0) {
     const scopedHash = await hashShort(url);
+    memKey = `${cacheTag}:${scopedHash}`;
+    const memHit = jsonMemCache.get(memKey);
+    if (memHit && memHit.exp > now) {
+      return memHit.data as T;
+    }
     cacheReq = new Request(
       `https://cache.opensports.internal/v2/${encodeURIComponent(cacheTag)}/${scopedHash}`,
     );
     const cached = await cache.match(cacheReq);
     if (cached) {
       try {
-        return (await cached.json()) as T;
+        const parsed = (await cached.json()) as T;
+        if (jsonMemCache.size > 140) jsonMemCache.clear();
+        jsonMemCache.set(memKey, { data: parsed, exp: now + ttlSeconds * 1000 });
+        return parsed;
       } catch {
         // fall through
       }
@@ -155,7 +170,7 @@ async function fetchJsonSafe<T>(
 
   try {
     const res = await fetch(url, {
-      headers: { "User-Agent": "OpenSports/0.1" },
+      headers: { "User-Agent": "OpenSports/0.2" },
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
@@ -167,7 +182,9 @@ async function fetchJsonSafe<T>(
     if (text.length > MAX_JSON_BYTES) return null;
 
     const data = JSON.parse(text) as T;
-    if (ttlSeconds > 0 && cacheReq) {
+    if (ttlSeconds > 0 && cacheReq && memKey) {
+      if (jsonMemCache.size > 140) jsonMemCache.clear();
+      jsonMemCache.set(memKey, { data, exp: now + ttlSeconds * 1000 });
       ctx.waitUntil(
         cache.put(
           cacheReq,
@@ -603,7 +620,11 @@ export function mergeAndEnrichUfcCandidates(
   return out;
 }
 
-export async function getUfcCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): Promise<StremioMeta[]> {
+export async function getUfcCatalog(
+  cfg: RuntimeConfig,
+  ctx: ExecutionContext,
+  opts?: { maxUncachedArtSubrequests?: number },
+): Promise<StremioMeta[]> {
   const mfPromise = (async (): Promise<StremioMeta[]> => {
     if (!cfg.sportsAioBase) return [];
     const disc = await discoverUpstreamCatalogs(cfg.sportsAioBase, ctx);
@@ -648,20 +669,46 @@ export async function getUfcCatalog(cfg: RuntimeConfig, ctx: ExecutionContext): 
   const combined = [...(srMma?.metas ?? []), ...mfMetas];
   const merged = mergeAndEnrichUfcCandidates(combined, ufcCalendar, cfg.excludeWrestling);
 
-  return merged.map((ev) => {
-    const { poster, background } = buildUfcArt(cfg, {
-      cleanTitle: ev.title,
+  // Resolve official UFC posters & 16:9 backdrops via Cinemeta (edge + isolate cached 7 days)
+  // and prepend newly discovered IMDb tt* IDs so PPV cards unlock multi-scraper English streams!
+  const artBudget: SubrequestBudget = { remaining: opts?.maxUncachedArtSubrequests ?? 26 };
+  const officialArts: OfficialUfcArtwork[] = await Promise.all(
+    merged.map((ev) => {
+      const subIds = parseMergedUfcIds(ev.mergedId);
+      const existingTt = subIds.find((s) => s.startsWith("tt"));
+      return resolveOfficialUfcArtwork(ev.title, existingTt, ctx, artBudget);
+    }),
+  );
+
+  return merged.map((ev, idx) => {
+    const official = officialArts[idx];
+    const subIds = parseMergedUfcIds(ev.mergedId);
+    let finalId = ev.mergedId;
+    let finalTitle = ev.title;
+    let isFrenchOnly = ev.isFrenchOnly;
+
+    if (official?.imdbId && !subIds.includes(official.imdbId)) {
+      const enrichedIds = [official.imdbId, ...subIds].slice(0, MAX_MERGED_UFC_IDS);
+      finalId = `os:ufc:${enrichedIds.join("~")}`;
+      if (isFrenchOnly && /\bUFC\s+\d{2,4}\b/i.test(finalTitle)) {
+        isFrenchOnly = false;
+        finalTitle = finalTitle.replace(/\s*\(FR\)\s*$/i, "").trim();
+      }
+    }
+
+    const fallbackArt = buildUfcArt(cfg, {
+      cleanTitle: finalTitle,
       league: ev.league,
       date: ev.date,
       cardSegment: ev.cardSegment,
-      isFrenchOnly: ev.isFrenchOnly,
+      isFrenchOnly,
     });
     return {
-      id: ev.mergedId,
+      id: finalId,
       type: "movie",
-      name: ev.title,
-      poster,
-      background,
+      name: finalTitle,
+      poster: official?.poster ?? fallbackArt.poster,
+      background: official?.background ?? fallbackArt.background,
       posterShape: "poster",
       releaseInfo: ev.date || undefined,
       description: ev.description,
@@ -1075,7 +1122,9 @@ export async function searchSportsVODs(
 
   const tasks: Array<Promise<StremioMeta[]>> = [];
   if (cfg.sportsReplayBase && cfg.enabledCatalogs.has("football")) tasks.push(getFootballCatalog(cfg, ctx));
-  if ((cfg.sportsReplayBase || cfg.sportsAioBase) && cfg.enabledCatalogs.has("ufc")) tasks.push(getUfcCatalog(cfg, ctx));
+  if ((cfg.sportsReplayBase || cfg.sportsAioBase) && cfg.enabledCatalogs.has("ufc")) {
+    tasks.push(getUfcCatalog(cfg, ctx, { maxUncachedArtSubrequests: 0 }));
+  }
   if ((cfg.sportsReplayBase || cfg.sportsAioBase) && cfg.enabledCatalogs.has("boxing")) tasks.push(getBoxingCatalog(cfg, ctx));
   if (cfg.sportsAioBase && cfg.enabledCatalogs.has("motorsport")) tasks.push(getMotorsportLatestCatalog(cfg, ctx));
   if (cfg.sportsReplayBase && cfg.enabledCatalogs.has("nba")) tasks.push(getSportReplayGenericCatalog(cfg, ctx, "basketball"));
@@ -1099,9 +1148,11 @@ export async function resolveMeta(
   if (id.startsWith("os:ufc:")) {
     const subIds = parseMergedUfcIds(id);
     if (subIds.length === 0) return null;
-    const catalog = await getUfcCatalog(cfg, ctx);
-    const exact = catalog.find((item) => item.id === id);
-    if (exact) return exact;
+    const catalog = await getUfcCatalog(cfg, ctx, { maxUncachedArtSubrequests: 6 });
+    const exact =
+      catalog.find((item) => item.id === id) ??
+      catalog.find((item) => parseMergedUfcIds(item.id).some((s) => subIds.includes(s)));
+    if (exact) return { ...exact, id };
 
     const primaryId = subIds[0];
     const base = primaryId.startsWith("sports-replay:") ? cfg.sportsReplayBase : cfg.sportsAioBase;
@@ -1122,7 +1173,12 @@ export async function resolveMeta(
     const date = formatShortDate(espn?.isoDate ?? parsed.isoDate);
     const cleanTitle = espn?.label ?? parsed.cleanTitle;
     const league = espn ? "UFC" : parsed.league;
-    const { poster, background } = buildUfcArt(cfg, {
+    const official = await resolveOfficialUfcArtwork(
+      cleanTitle,
+      subIds.find((s) => s.startsWith("tt")),
+      ctx,
+    );
+    const fallbackArt = buildUfcArt(cfg, {
       cleanTitle,
       league,
       date,
@@ -1134,8 +1190,8 @@ export async function resolveMeta(
       id,
       type: "movie",
       name: cleanTitle,
-      poster,
-      background,
+      poster: official.poster ?? fallbackArt.poster,
+      background: official.background ?? fallbackArt.background,
       posterShape: "poster",
       releaseInfo: date || undefined,
       description: `${league}${date ? ` · ${date}` : ""} — Full Event Replay.`,

@@ -290,11 +290,17 @@ export function cleanColor(hex?: string): string | undefined {
 export type TeamIndex = Record<string, TeamVisual>;
 
 const ROSTER_CACHE_TTL = 86400; // 24h per individual league feed
+const MEM_ROSTER_TTL_MS = 6 * 3600 * 1000;
+const leagueRosterMem = new Map<string, { data: EspnRosterApi; exp: number }>();
 
 async function fetchLeagueRosterCached(
   endpoint: string,
   ctx: ExecutionContext,
 ): Promise<EspnRosterApi | null> {
+  const now = Date.now();
+  const memHit = leagueRosterMem.get(endpoint);
+  if (memHit && memHit.exp > now) return memHit.data;
+
   const cache = caches.default;
   const cacheReq = new Request(
     `https://cache.opensports.internal/espn-league-v2/${encodeURIComponent(endpoint)}`,
@@ -302,7 +308,9 @@ async function fetchLeagueRosterCached(
   const cached = await cache.match(cacheReq);
   if (cached) {
     try {
-      return (await cached.json()) as EspnRosterApi;
+      const parsed = (await cached.json()) as EspnRosterApi;
+      leagueRosterMem.set(endpoint, { data: parsed, exp: now + MEM_ROSTER_TTL_MS });
+      return parsed;
     } catch {
       // fall through
     }
@@ -310,13 +318,14 @@ async function fetchLeagueRosterCached(
 
   try {
     const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${endpoint}/teams?limit=400`, {
-      headers: { "User-Agent": "OpenSports/0.1" },
+      headers: { "User-Agent": "OpenSports/0.2" },
       redirect: "manual",
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as EspnRosterApi;
     if ((data?.sports?.[0]?.leagues?.[0]?.teams?.length ?? 0) > 0) {
+      leagueRosterMem.set(endpoint, { data, exp: now + MEM_ROSTER_TTL_MS });
       ctx.waitUntil(
         cache.put(
           cacheReq,
@@ -562,17 +571,27 @@ function parseEspnUfcCalendarEntry(label: string, startDate: string): EspnUfcEve
   };
 }
 
+let ufcCalMem: { key: string; data: EspnUfcEvent[]; exp: number } | null = null;
+
 export async function getEspnUfcCalendar(ctx: ExecutionContext): Promise<EspnUfcEvent[]> {
   const currentYear = new Date().getUTCFullYear();
   const years = [currentYear, currentYear - 1, currentYear - 2];
+  const calKey = years.join("-");
+  const now = Date.now();
+  if (ufcCalMem && ufcCalMem.key === calKey && ufcCalMem.exp > now) {
+    return ufcCalMem.data;
+  }
+
   const cache = caches.default;
   const cacheReq = new Request(
-    `https://cache.opensports.internal/espn-ufc-cal-v1/${years.join("-")}`,
+    `https://cache.opensports.internal/espn-ufc-cal-v1/${calKey}`,
   );
   const cached = await cache.match(cacheReq);
   if (cached) {
     try {
-      return (await cached.json()) as EspnUfcEvent[];
+      const parsed = (await cached.json()) as EspnUfcEvent[];
+      ufcCalMem = { key: calKey, data: parsed, exp: now + MEM_ROSTER_TTL_MS };
+      return parsed;
     } catch {
       // fall through
     }
@@ -584,7 +603,7 @@ export async function getEspnUfcCalendar(ctx: ExecutionContext): Promise<EspnUfc
         const res = await fetch(
           `https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard?dates=${yr}`,
           {
-            headers: { "User-Agent": "OpenSports/0.1" },
+            headers: { "User-Agent": "OpenSports/0.2" },
             redirect: "manual",
             signal: AbortSignal.timeout(7000),
           },
@@ -611,6 +630,7 @@ export async function getEspnUfcCalendar(ctx: ExecutionContext): Promise<EspnUfc
 
   const events = [...byKey.values()].sort((a, b) => a.isoDate.localeCompare(b.isoDate));
   if (events.length > 0) {
+    ufcCalMem = { key: calKey, data: events, exp: Date.now() + MEM_ROSTER_TTL_MS };
     ctx.waitUntil(
       cache.put(
         cacheReq,
@@ -699,6 +719,140 @@ export function lookupEspnUfcEvent(
     }
   }
   return null;
+}
+
+export interface OfficialUfcArtwork {
+  imdbId?: string;
+  poster?: string;
+  background?: string;
+}
+
+export interface SubrequestBudget {
+  remaining: number;
+}
+
+const NON_MAIN_UFC_META_RE =
+  /\b(countdown|embedded|prelims|weigh[\s-]?in|press\s*conf|post[\s-]?fight|free\s*fight|preview|road\s+to|cosm|shared\s+reality)\b/i;
+
+const ufcArtMem = new Map<string, { data: OfficialUfcArtwork; exp: number }>();
+
+export function normalizeMetaHubUrl(raw: unknown, kind: "poster" | "background"): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^https:\/\/(?:images|live)\.metahub\.space\/(?:poster|background)\/[a-z]+\/tt\d{5,12}\/img$/i.test(trimmed)) {
+    return undefined;
+  }
+  const normalized = trimmed.replace(/^https:\/\/live\.metahub\.space\//i, "https://images.metahub.space/");
+  return kind === "poster" ? normalized.replace(/\/poster\/small\//i, "/poster/medium/") : normalized;
+}
+
+/**
+ * Resolves official UFC event posters & 16:9 hero backdrops via Cinemeta (/meta/movie)
+ * using direct cinemeta-live (zero 307 redirects, 1 subrequest when IMDb ID is known, 2 when
+ * resolving a numbered PPV; cached in-isolate + edge for 7 days on hits / 6h on misses).
+ */
+export async function resolveOfficialUfcArtwork(
+  title: string,
+  existingImdbId: string | undefined,
+  ctx: ExecutionContext,
+  budget?: SubrequestBudget,
+): Promise<OfficialUfcArtwork> {
+  const safeExisting = existingImdbId && /^tt\d{5,12}$/.test(existingImdbId) ? existingImdbId : undefined;
+  const ppvMatch = !safeExisting ? title.match(/\b(UFC\s+\d{2,4})\b/i) : null;
+  if (!safeExisting && !ppvMatch) {
+    return {};
+  }
+
+  const normKey = (safeExisting || ppvMatch![1]).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 64);
+  const now = Date.now();
+  const memHit = ufcArtMem.get(normKey);
+  if (memHit && memHit.exp > now) {
+    return memHit.data;
+  }
+
+  const cache = caches.default;
+  const cacheReq = new Request(`https://cache.opensports.internal/ufc-art-v1/${normKey}`);
+  const hit = await cache.match(cacheReq);
+  if (hit) {
+    try {
+      const parsed = (await hit.json()) as OfficialUfcArtwork;
+      if (ufcArtMem.size > 240) ufcArtMem.clear();
+      ufcArtMem.set(normKey, { data: parsed, exp: now + 6 * 3600 * 1000 });
+      return parsed;
+    } catch {
+      // fall through
+    }
+  }
+
+  const neededSubreqs = safeExisting ? 1 : 2;
+  if (budget) {
+    if (budget.remaining < neededSubreqs) {
+      return safeExisting ? { imdbId: safeExisting } : {};
+    }
+    budget.remaining -= neededSubreqs;
+  }
+
+  let imdbId = safeExisting;
+  let hadTransientError = false;
+  if (!imdbId && ppvMatch) {
+    try {
+      const q = ppvMatch[1].replace(/\s+/g, " ");
+      const res = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/movie/top/search=${encodeURIComponent(q)}.json`,
+        { headers: { "User-Agent": "OpenSports/0.2" }, redirect: "manual", signal: AbortSignal.timeout(5500) },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { metas?: Array<{ id?: string; name?: string }> };
+        const exactRe = new RegExp(`\\b${q.replace(/\s+/g, "\\s+")}\\b`, "i");
+        const candidates = (data.metas ?? []).filter(
+          (m) => m.id && /^tt\d{5,12}$/.test(m.id) && m.name && exactRe.test(m.name),
+        );
+        const preferred = candidates.find((m) => !NON_MAIN_UFC_META_RE.test(m.name ?? "")) ?? candidates[0];
+        if (preferred?.id) imdbId = preferred.id;
+      } else {
+        hadTransientError = true;
+      }
+    } catch {
+      hadTransientError = true;
+    }
+  }
+
+  const result: OfficialUfcArtwork = { imdbId };
+  if (imdbId) {
+    try {
+      const metaRes = await fetch(`https://cinemeta-live.strem.io/meta/movie/${imdbId}.json`, {
+        headers: { "User-Agent": "OpenSports/0.2" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(5500),
+      });
+      if (metaRes.ok) {
+        const payload = (await metaRes.json()) as { meta?: { poster?: string; background?: string } };
+        const poster = normalizeMetaHubUrl(payload.meta?.poster, "poster");
+        const background = normalizeMetaHubUrl(payload.meta?.background, "background");
+        if (poster) result.poster = poster;
+        if (background) result.background = background;
+      } else if (metaRes.status !== 404) {
+        hadTransientError = true;
+      }
+    } catch {
+      hadTransientError = true;
+    }
+  }
+
+  if (!hadTransientError || result.poster || result.background) {
+    const ttl = result.poster || result.background ? 604800 : 21600;
+    if (ufcArtMem.size > 240) ufcArtMem.clear();
+    ufcArtMem.set(normKey, { data: result, exp: now + ttl * 1000 });
+    ctx.waitUntil(
+      cache.put(
+        cacheReq,
+        new Response(JSON.stringify(result), {
+          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${ttl}` },
+        }),
+      ),
+    );
+  }
+  return result;
 }
 
 export function inferDomainAndThemeFromLeague(league?: string, sport?: string): {
@@ -809,7 +963,7 @@ function mapEspnEventToMeta(
   if (h1) params.set("h1", h1);
   if (h2) params.set("h2", h2);
   if (feed.leagueLogoCode) params.set("lg", feed.leagueLogoCode);
-  params.set("v", "6");
+  params.set("v", "10");
 
   const qs = params.toString();
   const descParts = [

@@ -4,6 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-16",
   "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
   "observability": {
     "enabled": false,
     "logs": {

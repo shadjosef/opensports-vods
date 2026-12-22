@@ -182,7 +182,7 @@ export function defaultMetadataOnlyConfig(): UserAddonConfig {
  * where EVERY exported folder references a catalog that actually exists in `manifest`.
  */
 export function buildNuvioCollectionExport(origin: string, manifest: StremioManifest) {
-  const hub = (k: string) => `${origin}/api/v1/hub.png?k=${k}&v=6`;
+  const hub = (k: string) => `${origin}/api/v1/hub.png?k=${k}&v=10`;
   const addonId = manifest.id;
   const catalogIds = new Set(manifest.catalogs.map((c) => `${c.type}:${c.id}`));
 

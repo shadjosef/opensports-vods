@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderHeroBannerPng, renderHubCoverPng, renderPosterPng } from "../src/artwork";
+import { renderHeroBannerPng, renderHubCoverPng, renderPosterPng, themeToPlateKey } from "../src/artwork";
 import {
   buildNuvioCollectionExport,
   decodeUserConfig,
@@ -15,6 +17,8 @@ import {
   lookupEspnUfcEvent,
   lookupEuroleagueClubVisual,
   lookupTeamVisual,
+  normalizeMetaHubUrl,
+  resolveOfficialUfcArtwork,
   resolveSafeEspnImageUrl,
   type EspnUfcEvent,
 } from "../src/espn";
@@ -370,6 +374,102 @@ describe("PNG rendering, stream filtering & Worker route integration", () => {
     );
     expect(decodedHub?.width).toBe(512);
     expect(decodedHub?.height).toBe(288);
+
+    // Cinema plate compositing from bundled logo-free static assets
+    const plPlate = await decodePng(
+      new Uint8Array(readFileSync(resolve(__dirname, "../public/plates/p_pl.png"))),
+    );
+    const heroPlate = await decodePng(
+      new Uint8Array(readFileSync(resolve(__dirname, "../public/plates/l_sports_hero.png"))),
+    );
+    expect(plPlate).not.toBeNull();
+    expect(heroPlate).not.toBeNull();
+    expect(themeToPlateKey("pl")).toBe("pl");
+    expect(themeToPlateKey("other")).toBe("sports_hero");
+    expect(themeToPlateKey("ucl", "sports_hero")).toBe("sports_hero");
+
+    const cinemaPoster = await decodePng(
+      await renderPosterPng({
+        theme: "pl",
+        badge: "PREMIER LEAGUE",
+        topLine: "Chelsea",
+        bottomLine: "Aston Villa",
+        date: "21 DEC 2026",
+        monogram1: "CHE",
+        monogram2: "AVL",
+        clubColor1: "034694",
+        clubColor2: "670e36",
+        backdropPlate: plPlate,
+      }),
+    );
+    const cinemaHub = await decodePng(
+      await renderHubCoverPng({
+        theme: "ucl",
+        badge: "OPENSPORTS · HUB",
+        title: "SPORTS HUB",
+        subtitle: "FOOTBALL · UFC · F1 · NBA · NFL · NHL",
+        backdropPlate: heroPlate,
+      }),
+    );
+    expect(cinemaPoster?.width).toBe(320);
+    expect(cinemaPoster?.height).toBe(480);
+    expect(cinemaHub?.width).toBe(512);
+    expect(cinemaHub?.height).toBe(288);
+
+    // MetaHub URL normalization & strict allowlist validation
+    expect(normalizeMetaHubUrl("https://live.metahub.space/poster/small/tt44121743/img", "poster")).toBe(
+      "https://images.metahub.space/poster/medium/tt44121743/img",
+    );
+    expect(normalizeMetaHubUrl("https://live.metahub.space/background/medium/tt44121743/img", "background")).toBe(
+      "https://images.metahub.space/background/medium/tt44121743/img",
+    );
+    expect(normalizeMetaHubUrl("https://evil.example/poster/small/tt44121743/img", "poster")).toBeUndefined();
+  });
+
+  it("resolves official UFC posters via Cinemeta while filtering COSM/Countdown entries and respecting budgets", async () => {
+    const memCache = makeMemoryCache();
+    vi.stubGlobal("caches", { default: memCache });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("v3-cinemeta.strem.io/catalog/movie/top/search=UFC%20330.json")) {
+        return new Response(
+          JSON.stringify({
+            metas: [
+              { id: "tt99999999", name: "UFC 330 Countdown" },
+              { id: "tt44369464", name: "UFC 330 in COSM Shared Reality" },
+              { id: "tt44121743", name: "UFC 330: Makhachev vs. Machado Garry" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://cinemeta-live.strem.io/meta/movie/tt44121743.json") {
+        return new Response(
+          JSON.stringify({
+            meta: {
+              poster: "https://live.metahub.space/poster/small/tt44121743/img",
+              background: "https://live.metahub.space/background/medium/tt44121743/img",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const ctx = makeExecCtx();
+    const budget = { remaining: 2 };
+    const art = await resolveOfficialUfcArtwork("UFC 330: Makhachev vs. Machado Garry", undefined, ctx, budget);
+    expect(art).toEqual({
+      imdbId: "tt44121743",
+      poster: "https://images.metahub.space/poster/medium/tt44121743/img",
+      background: "https://images.metahub.space/background/medium/tt44121743/img",
+    });
+    expect(budget.remaining).toBe(0);
+
+    // Zero remaining budget returns cleanly without making extra network calls
+    const skipped = await resolveOfficialUfcArtwork("UFC 334: Gane vs. Hokit", undefined, ctx, budget);
+    expect(skipped).toEqual({});
   });
 
   it("rejects infoHash, magnet links, and .torrent HTTPS URLs in httpOnly mode", () => {

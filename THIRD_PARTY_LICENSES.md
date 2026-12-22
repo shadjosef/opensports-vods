@@ -9,6 +9,10 @@ sourced from `google/fonts` (`ofl/barlowcondensed/BarlowCondensed-Bold.ttf`).
 Barlow Condensed is licensed under the **SIL Open Font License, Version 1.1**.
 See [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt) for the full license text.
 
+## Bundled Architectural Backdrop Plates (`public/plates/*.png`)
+
+The 24 portrait and landscape stadium/arena atmospheric backdrop plates bundled in `public/plates/` are original, logo-free, text-free, person-free architectural plates created for this repository and released under the repository's MIT License.
+
 ## Third-Party Sports Data & Trademarks
 
 This repository's **MIT license** applies solely to the source code in this

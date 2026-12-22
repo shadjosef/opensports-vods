@@ -1,9 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import {
   fetchDecodedEspnPng,
+  loadBackdropPlate,
   renderHeroBannerPng,
   renderHubCoverPng,
   renderPosterPng,
+  themeToPlateKey,
   type PosterPngInput,
 } from "./artwork";
 import {
@@ -39,7 +41,7 @@ import {
   type RuntimeConfig,
 } from "./upstream";
 
-export const VERSION = "0.1.3";
+export const VERSION = "0.2.0";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -209,7 +211,7 @@ export function buildManifest(
       hasSr || hasSa
         ? "Self-hosted sports replay catalogs with generated PNG match posters, 16:9 hero banners, and configurable upstream adapters."
         : "Self-hosted sports fixture metadata catalog (ESPN public feeds) with generated PNG match posters and 16:9 hero banners. Metadata only — serves no streams.",
-    logo: `${origin}/api/v1/hub.png?k=sports_hero&v=6`,
+    logo: `${origin}/api/v1/hub.png?k=sports_hero&v=10`,
     types: catalogTypes.length > 0 ? catalogTypes : ["movie"],
     idPrefixes: metaPrefixes,
     resources,
@@ -264,7 +266,7 @@ interface HubPreset {
 }
 
 export const HUB_PRESETS: Record<string, HubPreset> = {
-  sports_hero: { theme: "ucl", badge: "OPENSPORTS · HUB", title: "SPORTS HUB", subtitle: "FOOTBALL · UFC · F1 · NBA · NFL · NHL", logoCode: "ld/2" },
+  sports_hero: { theme: "ucl", badge: "OPENSPORTS · HUB", title: "SPORTS HUB", subtitle: "FOOTBALL · UFC · F1 · NBA · NFL · NHL", logoCode: undefined },
   premier_league: { theme: "pl", badge: "ENGLAND · TOP FLIGHT", title: "PREMIER LEAGUE", subtitle: "MATCHDAY FIXTURES & REPLAYS", logoCode: "ld/23" },
   all_football: { theme: "ucl", badge: "EUROPE & WORLD", title: "ALL FOOTBALL", subtitle: "UCL · LA LIGA · SERIE A · BUNDESLIGA · CUPS", logoCode: "ld/2" },
   football_clubs: { theme: "club", badge: "CLUB DIRECTORY", title: "FOOTBALL CLUBS", subtitle: "BROWSE MATCHES BY CLUB", logoCode: "ld/23" },
@@ -346,8 +348,10 @@ async function serveEdgeCachedPng(
 
 async function parseUniversalArtInput(
   url: URL,
+  assets: Fetcher | undefined,
   ctx: ExecutionContext,
   crestSize: number,
+  orientation: "p" | "l",
 ): Promise<PosterPngInput> {
   const sp = url.searchParams;
   const getClamped = (k: string, max: number): string | undefined => {
@@ -397,10 +401,11 @@ async function parseUniversalArtInput(
   const u2 = c2Code ? resolveSafeEspnImageUrl(c2Code, crestSize) : null;
   const uLg = lgCode ? resolveSafeEspnImageUrl(lgCode, 96) : null;
 
-  const [crest1, crest2, leagueLogo] = await Promise.all([
+  const [crest1, crest2, leagueLogo, backdropPlate] = await Promise.all([
     u1 ? fetchDecodedEspnPng(u1, `${c1Code}@${crestSize}`, ctx) : Promise.resolve(null),
     u2 ? fetchDecodedEspnPng(u2, `${c2Code}@${crestSize}`, ctx) : Promise.resolve(null),
     uLg ? fetchDecodedEspnPng(uLg, `${lgCode}@96`, ctx) : Promise.resolve(null),
+    loadBackdropPlate(assets, orientation, themeToPlateKey(theme)),
   ]);
 
   return {
@@ -418,6 +423,7 @@ async function parseUniversalArtInput(
     crest1,
     crest2,
     leagueLogo,
+    backdropPlate,
   };
 }
 
@@ -603,13 +609,13 @@ export default {
         const ep = segments[2] ?? "";
         if (ep === "poster.png") {
           return await serveEdgeCachedPng(url, ctx, async () => {
-            const input = await parseUniversalArtInput(url, ctx, 140);
+            const input = await parseUniversalArtInput(url, env.ASSETS, ctx, 140, "p");
             return renderPosterPng(input);
           });
         }
         if (ep === "banner.png") {
           return await serveEdgeCachedPng(url, ctx, async () => {
-            const input = await parseUniversalArtInput(url, ctx, 150);
+            const input = await parseUniversalArtInput(url, env.ASSETS, ctx, 150, "l");
             return renderHeroBannerPng(input);
           });
         }
@@ -618,13 +624,17 @@ export default {
             const key = (url.searchParams.get("k") ?? "sports_hero").slice(0, 24);
             const preset = HUB_PRESETS[key] ?? HUB_PRESETS.sports_hero;
             const logoUrl = preset.logoCode ? resolveSafeEspnImageUrl(preset.logoCode, 176) : null;
-            const logo = logoUrl ? await fetchDecodedEspnPng(logoUrl, `${preset.logoCode}@176`, ctx) : null;
+            const [logo, backdropPlate] = await Promise.all([
+              logoUrl ? fetchDecodedEspnPng(logoUrl, `${preset.logoCode}@176`, ctx) : Promise.resolve(null),
+              loadBackdropPlate(env.ASSETS, "l", themeToPlateKey(preset.theme, key)),
+            ]);
             return renderHubCoverPng({
               theme: preset.theme,
               badge: preset.badge,
               title: preset.title,
               subtitle: preset.subtitle,
               logo,
+              backdropPlate,
             });
           });
         }

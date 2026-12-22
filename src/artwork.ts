@@ -120,6 +120,123 @@ class RgbCanvas {
     this.buf[i + 2] = (this.buf[i + 2] * inv + b * a + 0.5) | 0;
   }
 
+  // Cinematic photography backdrop plate compositor with OLED scrim & live dual-club lighting wash
+  fillCinemaPlate(
+    plate: RgbaImage,
+    mode: "poster" | "banner" | "hub",
+    g1: { x: number; y: number; r: number; color: Rgb; strength: number },
+    g2: { x: number; y: number; r: number; color: Rgb; strength: number },
+  ): void {
+    const w = this.width;
+    const h = this.height;
+    const sw = plate.width;
+    const sh = plate.height;
+    const src = plate.data;
+    const buf = this.buf;
+    const invW = sw / w;
+    const invH = sh / h;
+    const invWm1 = 1 / Math.max(1, w - 1);
+    const invHm1 = 1 / Math.max(1, h - 1);
+    const r1Sq = g1.r * g1.r;
+    const invR1Sq = 1 / r1Sq;
+    const r2Sq = g2.r * g2.r;
+    const invR2Sq = 1 / r2Sq;
+    const c1r = g1.color.r * g1.strength;
+    const c1g = g1.color.g * g1.strength;
+    const c1b = g1.color.b * g1.strength;
+    const c2r = g2.color.r * g2.strength;
+    const c2g = g2.color.g * g2.strength;
+    const c2b = g2.color.b * g2.strength;
+
+    for (let y = 0; y < h; y++) {
+      const ty = y * invHm1;
+      const sy = (y + 0.5) * invH - 0.5;
+      const y1 = sy < 0 ? 0 : sy >= sh - 1 ? sh - 1 : sy | 0;
+      const y2 = y1 + 1 < sh ? y1 + 1 : y1;
+      const fy = sy > y1 ? sy - y1 : 0;
+      const row1 = y1 * sw;
+      const row2 = y2 * sw;
+      const dy1Sq = (y - g1.y) * (y - g1.y);
+      const dy2Sq = (y - g2.y) * (y - g2.y);
+
+      // Vertical exposure curve per layout mode
+      let vExp = 0.84;
+      if (mode === "poster") {
+        if (ty < 0.14) {
+          vExp = 0.62 + (ty / 0.14) * 0.24;
+        } else if (ty < 0.40) {
+          vExp = 0.86;
+        } else {
+          const u = (ty - 0.40) / 0.60;
+          vExp = 0.86 * (1 - 0.84 * u ** 1.35);
+        }
+      } else if (mode === "banner") {
+        vExp = ty > 0.52 ? 0.86 * (1 - 0.72 * ((ty - 0.52) / 0.48) ** 2) : 0.86;
+      } else {
+        // Hub cover: rich top-to-bottom visibility with gentle edge grounding
+        vExp = ty > 0.72 ? 0.90 * (1 - 0.38 * ((ty - 0.72) / 0.28) ** 2) : 0.90;
+      }
+
+      let idx = y * w * 3;
+      for (let x = 0; x < w; x++) {
+        const tx = x * invWm1;
+        const sx = (x + 0.5) * invW - 0.5;
+        const x1 = sx < 0 ? 0 : sx >= sw - 1 ? sw - 1 : sx | 0;
+        const x2 = x1 + 1 < sw ? x1 + 1 : x1;
+        const fx = sx > x1 ? sx - x1 : 0;
+
+        const i11 = (row1 + x1) * 4;
+        const i21 = (row1 + x2) * 4;
+        const i12 = (row2 + x1) * 4;
+        const i22 = (row2 + x2) * 4;
+        const w11 = (1 - fx) * (1 - fy);
+        const w21 = fx * (1 - fy);
+        const w12 = (1 - fx) * fy;
+        const w22 = fx * fy;
+
+        let rr = src[i11] * w11 + src[i21] * w21 + src[i12] * w12 + src[i22] * w22;
+        let gg = src[i11 + 1] * w11 + src[i21 + 1] * w21 + src[i12 + 1] * w12 + src[i22 + 1] * w22;
+        let bb = src[i11 + 2] * w11 + src[i21 + 2] * w21 + src[i12 + 2] * w12 + src[i22 + 2] * w22;
+
+        // Horizontal cinema scrim for left-aligned text in hub & banner modes
+        let exp = vExp;
+        if (mode === "hub") {
+          const leftScrim = tx < 0.62 ? 0.28 + 0.72 * ((tx / 0.62) ** 1.6) : 1.0;
+          exp *= leftScrim;
+        } else if (mode === "banner") {
+          const leftScrim = tx < 0.44 ? 0.34 + 0.66 * (tx / 0.44) : 1.0;
+          exp *= leftScrim;
+        }
+
+        rr = rr * exp + 4 * (1 - exp);
+        gg = gg * exp + 5 * (1 - exp);
+        bb = bb * exp + 9 * (1 - exp);
+
+        // Live dual-club color atmospheric spotlight wash (screen-like highlight blend)
+        const d1 = (x - g1.x) * (x - g1.x) + dy1Sq;
+        if (d1 < r1Sq) {
+          const f = 1 - d1 * invR1Sq;
+          const k = f * f;
+          rr += c1r * k;
+          gg += c1g * k;
+          bb += c1b * k;
+        }
+        const d2 = (x - g2.x) * (x - g2.x) + dy2Sq;
+        if (d2 < r2Sq) {
+          const f = 1 - d2 * invR2Sq;
+          const k = f * f;
+          rr += c2r * k;
+          gg += c2g * k;
+          bb += c2b * k;
+        }
+
+        buf[idx++] = rr > 255 ? 255 : rr | 0;
+        buf[idx++] = gg > 255 ? 255 : gg | 0;
+        buf[idx++] = bb > 255 ? 255 : bb | 0;
+      }
+    }
+  }
+
   // Zero-sqrt polynomial radial falloff — visually identical smooth OLED glow, 5x faster!
   fillOledDualGlow(
     top: Rgb,
@@ -574,8 +691,10 @@ function drawCrestOrMonogram(
   glowColor: Rgb,
 ): void {
   if (img) {
-    canvas.fillCircleGlow(cx, cy, size * 0.7, glowColor, 0.30);
-    canvas.fillCircleGlow(cx, cy, size * 0.46, { r: 245, g: 248, b: 255 }, 0.14);
+    // Tight dark cinema contact shadow + subtle club-color halo so crests pop off stadium plates
+    canvas.fillCircleGlow(cx, cy + 4, size * 0.62, { r: 2, g: 4, b: 8 }, 0.60);
+    canvas.fillCircleGlow(cx, cy, size * 0.72, glowColor, 0.24);
+    canvas.fillCircleGlow(cx, cy, size * 0.44, { r: 245, g: 248, b: 255 }, 0.12);
     canvas.drawImageFit(img, cx, cy, size, size);
   } else {
     drawFallbackCrest(canvas, atlas, cx, cy, size, monogram, glowColor);
@@ -597,6 +716,7 @@ export interface PosterPngInput {
   crest1?: RgbaImage | null;
   crest2?: RgbaImage | null;
   leagueLogo?: RgbaImage | null;
+  backdropPlate?: RgbaImage | null;
 }
 
 export async function renderPosterPng(input: PosterPngInput): Promise<Uint8Array> {
@@ -609,22 +729,30 @@ export async function renderPosterPng(input: PosterPngInput): Promise<Uint8Array
   const H = 480;
   const canvas = new RgbCanvas(W, H);
 
-  canvas.fillOledDualGlow(
-    pal.bgTop,
-    pal.bgBot,
-    { x: W * 0.24, y: H * 0.30, r: 235, color: c1, strength: 0.36 },
-    { x: W * 0.78, y: H * 0.56, r: 235, color: c2, strength: 0.32 },
-  );
-
-  if (input.theme === "f1" || input.theme === "motogp") {
-    canvas.drawDiagonalStripe(232, 36, 120, pal.accent1, 0.11);
-    canvas.drawDiagonalStripe(280, 18, 120, pal.accent2, 0.07);
+  if (input.backdropPlate) {
+    canvas.fillCinemaPlate(
+      input.backdropPlate,
+      "poster",
+      { x: W * 0.22, y: H * 0.28, r: 215, color: c1, strength: 0.25 },
+      { x: W * 0.80, y: H * 0.48, r: 215, color: c2, strength: 0.22 },
+    );
   } else {
-    canvas.strokeCircle(W / 2, H * 0.43, 96, 1.4, pal.accent1, 0.15);
-    canvas.fillRect(22, H * 0.43, W - 44, 1, pal.accent1, 0.13);
+    canvas.fillOledDualGlow(
+      pal.bgTop,
+      pal.bgBot,
+      { x: W * 0.24, y: H * 0.30, r: 235, color: c1, strength: 0.36 },
+      { x: W * 0.78, y: H * 0.56, r: 235, color: c2, strength: 0.32 },
+    );
+    if (input.theme === "f1" || input.theme === "motogp") {
+      canvas.drawDiagonalStripe(232, 36, 120, pal.accent1, 0.11);
+      canvas.drawDiagonalStripe(280, 18, 120, pal.accent2, 0.07);
+    } else {
+      canvas.strokeCircle(W / 2, H * 0.43, 96, 1.4, pal.accent1, 0.15);
+      canvas.fillRect(22, H * 0.43, W - 44, 1, pal.accent1, 0.13);
+    }
   }
 
-  canvas.drawThinFrame(10, pal.accent1, 0.25);
+  canvas.drawThinFrame(10, pal.accent1, input.backdropPlate ? 0.22 : 0.25);
   canvas.fillTopBar(4, c1, c2);
 
   // Top competition badge + official league crest (always optically centered!)
@@ -722,19 +850,27 @@ export async function renderHeroBannerPng(input: PosterPngInput): Promise<Uint8A
   const H = 288;
   const canvas = new RgbCanvas(W, H);
 
-  canvas.fillOledDualGlow(
-    pal.bgTop,
-    pal.bgBot,
-    { x: W * 0.32, y: H * 0.35, r: 275, color: c1, strength: 0.40 },
-    { x: W * 0.78, y: H * 0.35, r: 275, color: c2, strength: 0.38 },
-  );
-
-  if (input.theme === "f1" || input.theme === "motogp") {
-    canvas.drawDiagonalStripe(375, 56, 136, pal.accent1, 0.14);
-    canvas.drawDiagonalStripe(448, 26, 136, pal.accent2, 0.08);
+  if (input.backdropPlate) {
+    canvas.fillCinemaPlate(
+      input.backdropPlate,
+      "banner",
+      { x: W * 0.34, y: H * 0.36, r: 240, color: c1, strength: 0.24 },
+      { x: W * 0.78, y: H * 0.36, r: 240, color: c2, strength: 0.24 },
+    );
   } else {
-    canvas.strokeCircle(W * 0.58, H * 0.44, 104, 1.5, pal.accent1, 0.16);
-    canvas.fillRect(W * 0.58, 18, 1.3, H - 36, pal.accent1, 0.12);
+    canvas.fillOledDualGlow(
+      pal.bgTop,
+      pal.bgBot,
+      { x: W * 0.32, y: H * 0.35, r: 275, color: c1, strength: 0.40 },
+      { x: W * 0.78, y: H * 0.35, r: 275, color: c2, strength: 0.38 },
+    );
+    if (input.theme === "f1" || input.theme === "motogp") {
+      canvas.drawDiagonalStripe(375, 56, 136, pal.accent1, 0.14);
+      canvas.drawDiagonalStripe(448, 26, 136, pal.accent2, 0.08);
+    } else {
+      canvas.strokeCircle(W * 0.58, H * 0.44, 104, 1.5, pal.accent1, 0.16);
+      canvas.fillRect(W * 0.58, 18, 1.3, H - 36, pal.accent1, 0.12);
+    }
   }
 
   canvas.fillTopBar(4, c1, c2);
@@ -788,6 +924,7 @@ export interface HubCoverSpec {
   subtitle: string;
   badge: string;
   logo?: RgbaImage | null;
+  backdropPlate?: RgbaImage | null;
 }
 
 export async function renderHubCoverPng(spec: HubCoverSpec): Promise<Uint8Array> {
@@ -798,22 +935,30 @@ export async function renderHubCoverPng(spec: HubCoverSpec): Promise<Uint8Array>
   const H = 288;
   const canvas = new RgbCanvas(W, H);
 
-  canvas.fillOledDualGlow(
-    pal.bgTop,
-    pal.bgBot,
-    { x: W * 0.22, y: H * 0.45, r: 275, color: pal.accent1, strength: 0.44 },
-    { x: W * 0.82, y: H * 0.50, r: 245, color: pal.accent2, strength: 0.32 },
-  );
-
-  if (spec.theme === "f1" || spec.theme === "motogp") {
-    canvas.drawDiagonalStripe(352, 60, 140, pal.accent1, 0.16);
-    canvas.drawDiagonalStripe(432, 28, 140, pal.accent2, 0.09);
+  if (spec.backdropPlate) {
+    canvas.fillCinemaPlate(
+      spec.backdropPlate,
+      "hub",
+      { x: W * 0.18, y: H * 0.46, r: 230, color: pal.accent1, strength: 0.20 },
+      { x: W * 0.84, y: H * 0.48, r: 220, color: pal.accent2, strength: 0.16 },
+    );
   } else {
-    canvas.strokeCircle(W * 0.78, H * 0.50, 102, 1.6, pal.accent1, 0.18);
-    canvas.strokeCircle(W * 0.78, H * 0.50, 70, 1.2, pal.accent2, 0.12);
+    canvas.fillOledDualGlow(
+      pal.bgTop,
+      pal.bgBot,
+      { x: W * 0.22, y: H * 0.45, r: 275, color: pal.accent1, strength: 0.44 },
+      { x: W * 0.82, y: H * 0.50, r: 245, color: pal.accent2, strength: 0.32 },
+    );
+    if (spec.theme === "f1" || spec.theme === "motogp") {
+      canvas.drawDiagonalStripe(352, 60, 140, pal.accent1, 0.16);
+      canvas.drawDiagonalStripe(432, 28, 140, pal.accent2, 0.09);
+    } else {
+      canvas.strokeCircle(W * 0.78, H * 0.50, 102, 1.6, pal.accent1, 0.18);
+      canvas.strokeCircle(W * 0.78, H * 0.50, 70, 1.2, pal.accent2, 0.12);
+    }
   }
 
-  canvas.drawThinFrame(10, pal.accent1, 0.34);
+  canvas.drawThinFrame(10, pal.accent1, spec.backdropPlate ? 0.26 : 0.34);
   canvas.fillTopBar(4, pal.accent1, pal.accent2);
 
   const bTxt = spec.badge.toUpperCase();
@@ -842,26 +987,98 @@ export async function renderHubCoverPng(spec: HubCoverSpec): Promise<Uint8Array>
   canvas.drawText(atlas, "OPENSPORTS · SPORTS HUB", 119, 249, 9.5, 154, { r: 210, g: 222, b: 238 }, { letterSpacing: 1.1 });
 
   if (spec.logo) {
-    canvas.fillCircleGlow(402, 144, 90, pal.accent1, 0.30);
-    canvas.fillCircleGlow(402, 144, 58, { r: 255, g: 255, b: 255 }, 0.16);
+    canvas.fillCircleGlow(402, 144, 86, { r: 2, g: 4, b: 8 }, 0.62);
+    canvas.fillCircleGlow(402, 144, 92, pal.accent1, 0.26);
+    canvas.fillCircleGlow(402, 144, 56, { r: 255, g: 255, b: 255 }, 0.14);
     canvas.drawImageFit(spec.logo, 402, 144, 136, 136);
   }
 
   return encodePngRgb(W, H, canvas.buf);
 }
 
+const plateCache = new Map<string, RgbaImage | null>();
+
+export function themeToPlateKey(theme: PosterTheme, hubKey?: string): string {
+  if (hubKey === "sports_hero") return "sports_hero";
+  switch (theme) {
+    case "pl":
+      return "pl";
+    case "ucl":
+      return "ucl";
+    case "laliga":
+    case "seriea":
+    case "bundesliga":
+    case "ligue1":
+    case "cup":
+    case "football":
+    case "club":
+      return "football";
+    case "ufc":
+      return "ufc";
+    case "boxing":
+      return "boxing";
+    case "f1":
+      return "f1";
+    case "motogp":
+      return "motogp";
+    case "nba":
+      return "nba";
+    case "nfl":
+      return "nfl";
+    case "nhl":
+      return "nhl";
+    case "tennis":
+      return "tennis";
+    case "other":
+    default:
+      return "sports_hero";
+  }
+}
+
+export async function loadBackdropPlate(
+  assets: Fetcher | undefined,
+  orientation: "p" | "l",
+  plateKey: string,
+): Promise<RgbaImage | null> {
+  if (!assets) return null;
+  const cacheKey = `${orientation}_${plateKey}`;
+  if (plateCache.has(cacheKey)) return plateCache.get(cacheKey) ?? null;
+  try {
+    const res = await assets.fetch(new Request(`https://assets.local/plates/${cacheKey}.png`));
+    if (!res.ok) {
+      plateCache.set(cacheKey, null);
+      return null;
+    }
+    const decoded = await decodePng(new Uint8Array(await res.arrayBuffer()));
+    plateCache.set(cacheKey, decoded);
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+const espnImgMem = new Map<string, RgbaImage>();
+
 export async function fetchDecodedEspnPng(
   url: string,
   cacheTag: string,
   ctx: ExecutionContext,
 ): Promise<RgbaImage | null> {
+  const memHit = espnImgMem.get(cacheTag);
+  if (memHit) return memHit;
+
   const cache = caches.default;
   const cacheReq = new Request(`https://cache.opensports.internal/espn-img-v1/${encodeURIComponent(cacheTag)}`);
   const cached = await cache.match(cacheReq);
   if (cached) {
     try {
       const buf = new Uint8Array(await cached.arrayBuffer());
-      return await decodePng(buf);
+      const decoded = await decodePng(buf);
+      if (decoded) {
+        if (espnImgMem.size > 260) espnImgMem.clear();
+        espnImgMem.set(cacheTag, decoded);
+      }
+      return decoded;
     } catch {
       // fall through
     }
@@ -869,7 +1086,7 @@ export async function fetchDecodedEspnPng(
 
   try {
     const res = await fetch(url, {
-      headers: { "User-Agent": "OpenSports/0.1" },
+      headers: { "User-Agent": "OpenSports/0.2" },
       redirect: "manual",
       signal: AbortSignal.timeout(4500),
     });
@@ -881,6 +1098,8 @@ export async function fetchDecodedEspnPng(
     const decoded = await decodePng(arr);
     if (!decoded) return null;
 
+    if (espnImgMem.size > 260) espnImgMem.clear();
+    espnImgMem.set(cacheTag, decoded);
     ctx.waitUntil(
       cache.put(
         cacheReq,
