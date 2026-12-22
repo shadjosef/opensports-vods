@@ -1,6 +1,6 @@
 {
   "name": "opensports-vods",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Self-hosted Stremio/Nuvio sports fixture metadata addon and pure-TypeScript dynamic PNG match poster & 16:9 banner renderer for Cloudflare Workers.",
   "license": "MIT",
   "type": "module",

@@ -180,6 +180,12 @@ export function parseFootballMatch(rawName: string, releaseInfo?: string): Parse
   return { cleanTitle, home, away, league, theme, date, isoDate, description, priority };
 }
 
+function stripLeadingRank(name?: string): string | undefined {
+  if (!name) return undefined;
+  const cleaned = name.replace(/^#?\d{1,2}\s+/, "").trim();
+  return cleaned.length >= 2 ? cleaned : name;
+}
+
 export function parseBasketballMatch(rawName: string, releaseInfo?: string): ParsedMatch {
   let working = cleanRawNoise(rawName);
   let league = "NBA";
@@ -189,7 +195,7 @@ export function parseBasketballMatch(rawName: string, releaseInfo?: string): Par
     priority = 80;
     working = working.replace(/\beuroleague\b/gi, "").trim();
   } else if (
-    /\b(ncaa|tar\s+heels|blue\s+devils|wolfpack|hoosiers|jayhawks|crimson\s+tide|fighting\s+irish|buckeyes|wolverines|spartans|longhorns|bruins|gators|trojans|grambling\s+tigers)\b/i.test(
+    /\b(ncaa|tar\s+heels|blue\s+devils|wolfpack|hoosiers|jayhawks|crimson\s+tide|fighting\s+irish|fighting\s+illini|buckeyes|wolverines|spartans|longhorns|bruins|gators|trojans|grambling\s+tigers|bluejays|aggies|red\s+raiders|nittany\s+lions|golden\s+hurricane|volunteers|seminoles|razorbacks|uconn\s+huskies|villanova\s+wildcats|virginia\s+cavaliers|missouri\s+tigers|memphis\s+tigers|miami\s+hurricanes)\b/i.test(
       working,
     )
   ) {
@@ -200,8 +206,10 @@ export function parseBasketballMatch(rawName: string, releaseInfo?: string): Par
     priority = 72;
   }
 
-  const { home, away } = splitMatchup(working, true);
-  const cleanTitle = home && away ? `${home} vs ${away}` : working;
+  const rawMatchup = splitMatchup(working, true);
+  const home = stripLeadingRank(rawMatchup.home);
+  const away = stripLeadingRank(rawMatchup.away);
+  const cleanTitle = home && away ? `${home} vs ${away}` : stripLeadingRank(working) ?? working;
   const isoDate = releaseInfo?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
   const date = formatShortDate(isoDate);
   return {
@@ -226,8 +234,10 @@ export function parseGridironMatch(rawName: string, releaseInfo?: string): Parse
       working,
     );
   const league = isCollege ? "NCAA FOOTBALL" : "NFL";
-  const { home, away } = splitMatchup(working, true);
-  const cleanTitle = home && away ? `${home} vs ${away}` : working;
+  const rawMatchup = splitMatchup(working, true);
+  const home = stripLeadingRank(rawMatchup.home);
+  const away = stripLeadingRank(rawMatchup.away);
+  const cleanTitle = home && away ? `${home} vs ${away}` : stripLeadingRank(working) ?? working;
   const isoDate = releaseInfo?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
   const date = formatShortDate(isoDate);
   return {
@@ -266,7 +276,7 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
   const isFrench = /\b(truefrench|french)\b/i.test(rawName);
 
   let cardSegment: ParsedMatch["cardSegment"];
-  if (/\bmain\s+card\s+(?:and|&|\+)\s+prelims\b/i.test(rawName)) {
+  if (/\bmain\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims\b/i.test(rawName)) {
     cardSegment = "MAIN + PRELIMS";
   } else if (/\bearly\s+prelims\b/i.test(rawName)) {
     cardSegment = "EARLY PRELIMS";
@@ -279,10 +289,13 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
   let working = cleanRawNoise(rawName)
     .replace(/\b(truefrench|french|multi|vostfr)\b/gi, "")
     .replace(/\b20\d{2}[\s.-]\d{2}[\s.-]\d{2}\b/g, "")
-    .replace(/\bmain\s+card\s+(?:and|&|\+)\s+prelims\b/gi, "")
+    .replace(/\bmain\s+(?:card\s+)?(?:(?:and|&|\+)\s+)?prelims\b/gi, "")
     .replace(/\bearly\s+prelims\b/gi, "")
     .replace(/\bprelims\b/gi, "")
     .replace(/\bmain\s+card\b/gi, "")
+    .replace(/\bfull\s+(?:card|event)\b/gi, "")
+    .replace(/\b(?:ppv|vo)\b/gi, "")
+    .replace(/\s+20\d{2}\s*$/g, "")
     .replace(/^boxing\s+/i, "")
     .replace(/\s{2,}/g, " ")
     .replace(/^[\s\-:|–]+|[\s\-:|–]+$/g, "")
@@ -294,23 +307,25 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
     ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`
     : releaseInfo?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
 
-  // Extract numbered UFC event rank for chronological sorting (UFC 325 > UFC 324 > UFC 305; FN 270 > 269)
+  // Extract numbered UFC event rank for grouping & fallback sorting
   let eventNumber: number | undefined;
-  const ppvMatch = working.match(/\bufc\s+(\d{2,4})\b/i);
   const fnMatch = working.match(/\bufc\s+fight\s+night\s+(\d{2,4})\b/i);
-  if (ppvMatch) eventNumber = 10_000 + Number(ppvMatch[1]);
-  else if (fnMatch) eventNumber = 5_000 + Number(fnMatch[1]);
+  const ppvMatch = !fnMatch ? working.match(/\bufc\s+(\d{2,4})\b/i) : null;
+  const ppvNumber = ppvMatch ? Number(ppvMatch[1]) : undefined;
+  const fightNightNumber = fnMatch ? Number(fnMatch[1]) : undefined;
+  if (ppvNumber !== undefined) eventNumber = 10_000 + ppvNumber;
+  else if (fightNightNumber !== undefined) eventNumber = 5_000 + fightNightNumber;
 
   working = working
-    .replace(/\b([a-z])([a-z']*)\b/g, (_m, a: string, b: string) => {
-      const w = a + b;
+    .replace(/\b([A-Za-z])([A-Za-z']*)\b/g, (_m, a: string, b: string) => {
+      const w = (a + b).toLowerCase();
       if (w === "vs" || w === "v" || w === "to" || w === "of" || w === "the") return w;
-      return a.toUpperCase() + b;
+      if (w === "ufc") return "UFC";
+      if (w === "mma") return "MMA";
+      if (w === "pfl") return "PFL";
+      return a.toUpperCase() + b.toLowerCase();
     })
-    .replace(/\bufc\b/gi, "UFC")
-    .replace(/\bmma\b/gi, "MMA")
-    .replace(/\bpfl\b/gi, "PFL")
-    .replace(/\bppv\b/gi, "PPV");
+    .replace(/\bO\s+Malley\b/gi, "O'Malley");
 
   const suffix = [
     cardSegment === "PRELIMS" ? "(Prelims)" : cardSegment === "EARLY PRELIMS" ? "(Early Prelims)" : null,
@@ -335,6 +350,9 @@ export function parseCombatEvent(rawName: string, sport: "ufc" | "boxing", relea
     isoDate,
     cardSegment,
     eventNumber,
+    ppvNumber,
+    fightNightNumber,
+    isFrench,
     description: `${league}${date ? ` · ${date}` : ""} — Full Event Replay.`,
     priority: isFrench ? 40 : 90,
   };

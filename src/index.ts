@@ -39,7 +39,7 @@ import {
   type RuntimeConfig,
 } from "./upstream";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -179,6 +179,10 @@ export function buildManifest(
   if (hasSr) {
     metaPrefixes.push("sports-replay:", "team.");
     streamPrefixes.push("sports-replay:", "team.");
+  }
+  if (hasSr || hasSa) {
+    metaPrefixes.push("os:ufc:");
+    streamPrefixes.push("os:ufc:");
   }
   if (hasSa) {
     metaPrefixes.push("os:f1:", "mf", "hpy");

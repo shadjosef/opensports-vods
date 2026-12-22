@@ -12,8 +12,11 @@ import {
   buildReleaseSearchContext,
   getLeagueLogoCode,
   inferDomainAndThemeFromLeague,
+  lookupEspnUfcEvent,
+  lookupEuroleagueClubVisual,
   lookupTeamVisual,
   resolveSafeEspnImageUrl,
+  type EspnUfcEvent,
 } from "../src/espn";
 import worker, {
   VERSION,
@@ -35,7 +38,12 @@ import {
   splitMatchup,
 } from "../src/parser";
 import { decodePng } from "../src/pngCodec";
-import { discoverUpstreamCatalogs, filterStreams } from "../src/upstream";
+import {
+  discoverUpstreamCatalogs,
+  filterStreams,
+  mergeAndEnrichUfcCandidates,
+  parseMergedUfcIds,
+} from "../src/upstream";
 
 function makeMemoryCache() {
   const store = new Map<string, Response>();
@@ -179,6 +187,11 @@ describe("Sports parsers — international fixtures, combat disambiguation & mot
   it("handles NFL Super Bowl, ambiguous UFC/boxing names, Main Card+Prelims, and invalid dates", () => {
     expect(parseGridironMatch("Super Bowl LXI Chiefs vs Eagles", "2027-02-14").league).toBe("NFL");
     expect(parseBasketballMatch("Perth Wildcats vs Sydney Kings", "2026-12-10").league).toBe("NBA");
+    expect(parseBasketballMatch("New York Knicks vs Cleveland Cavaliers", "2026-12-21").league).toBe("NBA");
+
+    const ncaa = parseBasketballMatch("16 UConn Huskies vs 10 Virginia Cavaliers", "2026-12-20");
+    expect(ncaa.cleanTitle).toBe("UConn Huskies vs Virginia Cavaliers");
+    expect(ncaa.league).toBe("NCAA BASKETBALL");
 
     // Wrestling filter must not drop MMA fighters like Rampage Jackson
     expect(isWrestling("WWE Wrestlepalooza 2026 NF iNT HEEL")).toBe(true);
@@ -238,6 +251,56 @@ describe("ESPN safety, disambiguated team lookup & canonical cache keys", () => 
     expect(lookupTeamVisual(mockIdx, "North Carolina State")).toBeNull();
     expect(lookupTeamVisual(mockIdx, "Manchester City W")).toBeNull();
     expect(clubMonogram("Manchester City")).toBe("MC");
+
+    // Multi-sport Euroleague club crest allowlist (never false-matches separate basketball clubs)
+    const euroSoccerIdx = {
+      barcelona: { logoCode: "s/83", color: "990000", displayName: "Barcelona" },
+      fenerbahce: { logoCode: "s/436", color: "ffff00", displayName: "Fenerbahce" },
+      bologna: { logoCode: "s/107", color: "1a2f48", displayName: "Bologna" },
+      "ac milan": { logoCode: "s/103", color: "fb090b", displayName: "AC Milan" },
+    };
+    expect(lookupEuroleagueClubVisual(euroSoccerIdx, "FC Barcelona")?.logoCode).toBe("s/83");
+    expect(lookupEuroleagueClubVisual(euroSoccerIdx, "Fenerbahce Istanbul")?.logoCode).toBe("s/436");
+    expect(lookupEuroleagueClubVisual(euroSoccerIdx, "Virtus Bologna")).toBeNull();
+    expect(lookupEuroleagueClubVisual(euroSoccerIdx, "Olimpia Milan")).toBeNull();
+
+    // UFC deduplication, ESPN calendar enrichment, bijective FN bracket interpolation, and merged ID safety
+    const mockUfcCal: EspnUfcEvent[] = [
+      { label: "UFC 323: Dvalishvili vs. Yan 2", isoDate: "2025-12-07", ppvNum: 323, isFightNight: false, fighterTokens: ["dvalishvili", "yan"] },
+      { label: "UFC 325: Volkanovski vs. Lopes 2", isoDate: "2026-02-01", ppvNum: 325, isFightNight: false, fighterTokens: ["volkanovski", "lopes"] },
+      { label: "UFC Fight Night: Strickland vs. Hernandez", isoDate: "2026-02-22", isFightNight: true, fighterTokens: ["strickland", "hernandez"] },
+      { label: "UFC Fight Night: Moreno vs. Kavanagh", isoDate: "2026-03-01", isFightNight: true, fighterTokens: ["moreno", "kavanagh"] },
+      { label: "UFC Fight Night: Emmett vs. Vallejos", isoDate: "2026-03-15", isFightNight: true, fighterTokens: ["emmett", "vallejos"] },
+    ];
+    expect(lookupEspnUfcEvent(mockUfcCal, "UFC Fight Night 269 Emmet vs Vallejos")?.label).toBe(
+      "UFC Fight Night: Emmett vs. Vallejos",
+    );
+    const mergedUfc = mergeAndEnrichUfcCandidates(
+      [
+        { id: "mf1660154", type: "movie", name: "UFC 325" },
+        { id: "mf1660163", type: "movie", name: "UFC 325 Volkanovski Vs Lopes 2 Full Event VO" },
+        { id: "mf1660194", type: "movie", name: "UFC 325 Volkanovski vs Lopes 2 TRUEFRENCH" },
+        { id: "mf1660489", type: "movie", name: "UFC 323" },
+        { id: "mf1660192", type: "movie", name: "UFC Fight Night 267: Strickland vs. Hernandez" },
+        { id: "mf1660187", type: "movie", name: "UFC Fight Night 268" },
+        { id: "mf1660872", type: "movie", name: "UFC Fight Night 269 Emmet vs Vallejos" },
+        { id: "mf1660871", type: "movie", name: "UFC Fight Night 269 Emmet vs Vallejos Prelims" },
+      ],
+      mockUfcCal,
+    );
+    expect(mergedUfc.map((e) => `${e.isoDate} | ${e.title}`)).toEqual([
+      "2026-03-15 | UFC Fight Night: Emmett vs. Vallejos",
+      "2026-03-01 | UFC Fight Night: Moreno vs. Kavanagh",
+      "2026-02-22 | UFC Fight Night: Strickland vs. Hernandez",
+      "2026-02-01 | UFC 325: Volkanovski vs. Lopes 2",
+      "2025-12-07 | UFC 323: Dvalishvili vs. Yan 2",
+    ]);
+    expect(parseMergedUfcIds("os:ufc:mf1~../evil~tt38722005~mf2~mf3~mf4")).toEqual([
+      "mf1",
+      "tt38722005",
+      "mf2",
+      "mf3",
+    ]);
 
     const ctx = buildReleaseSearchContext({
       competition: "PREMIER LEAGUE",

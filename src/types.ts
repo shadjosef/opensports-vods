@@ -110,6 +110,9 @@ export interface ParsedMatch {
   isoDate?: string;
   cardSegment?: "MAIN + PRELIMS" | "EARLY PRELIMS" | "PRELIMS" | "MAIN CARD";
   eventNumber?: number;
+  ppvNumber?: number;
+  fightNightNumber?: number;
+  isFrench?: boolean;
   description: string;
   priority: number;
 }

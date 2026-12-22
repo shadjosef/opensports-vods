@@ -440,7 +440,238 @@ export function lookupTeamVisual(index: TeamIndex, rawTeamName?: string): TeamVi
 }
 
 export function getLeagueLogoCode(leagueLabel: string): string | undefined {
-  return LEAGUE_LOGO_CODES[leagueLabel.toUpperCase()];
+  const upper = leagueLabel.toUpperCase();
+  if (upper.startsWith("UFC")) return "lg/ufc";
+  return LEAGUE_LOGO_CODES[upper];
+}
+
+// Verified multi-sport European clubs whose basketball section shares the same official club crest
+// as their football section in ESPN's soccer index. Deliberately excludes separate basketball clubs
+// (e.g. Virtus Bologna ≠ Bologna FC, Olimpia Milan ≠ AC Milan, Valencia Basket ≠ Valencia CF).
+const EUROLEAGUE_MULTISPORT_SOCCER_KEYS: Record<string, string> = {
+  barcelona: "barcelona",
+  "real madrid": "real madrid",
+  "bayern munich": "bayern munich",
+  "bayern munchen": "bayern munich",
+  fenerbahce: "fenerbahce",
+  "fenerbahce istanbul": "fenerbahce",
+  "fenerbahce beko": "fenerbahce",
+  olympiacos: "olympiacos",
+  "olympiacos piraeus": "olympiacos",
+  panathinaikos: "panathinaikos",
+  "panathinaikos athens": "panathinaikos",
+  "panathinaikos aktor": "panathinaikos",
+  besiktas: "besiktas",
+  "besiktas istanbul": "besiktas",
+  monaco: "monaco",
+  "as monaco": "monaco",
+};
+
+export function lookupEuroleagueClubVisual(
+  soccerIndex: TeamIndex,
+  rawTeamName?: string,
+): TeamVisual | null {
+  if (!rawTeamName) return null;
+  const norm = normalizeTeamKey(rawTeamName);
+  const soccerKey = EUROLEAGUE_MULTISPORT_SOCCER_KEYS[norm];
+  if (!soccerKey) return null;
+  return soccerIndex[soccerKey] ?? null;
+}
+
+export interface EspnUfcEvent {
+  label: string;
+  isoDate: string;
+  ppvNum?: number;
+  isFightNight: boolean;
+  fighterTokens: string[];
+}
+
+interface EspnUfcScoreboardApi {
+  leagues?: Array<{
+    calendar?: Array<{
+      label?: string;
+      startDate?: string;
+    }>;
+  }>;
+}
+
+const UFC_STOP_TOKENS = new Set([
+  "ufc",
+  "mma",
+  "fight",
+  "night",
+  "ppv",
+  "full",
+  "card",
+  "event",
+  "main",
+  "prelims",
+  "early",
+  "and",
+  "the",
+  "vs",
+  "vo",
+  "french",
+  "truefrench",
+  "vostfr",
+  "multi",
+  "road",
+  "series",
+  "contender",
+  "espn",
+  "abc",
+  "fox",
+]);
+
+export function extractUfcFighterTokens(raw: string): string[] {
+  const folded = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/\bo\s+([a-z]{4,})\b/g, "o$1")
+    .replace(/[^a-z0-9\s]/g, " ");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of folded.split(/\s+/)) {
+    if (!tok || tok.length < 3 || /^\d+$/.test(tok) || UFC_STOP_TOKENS.has(tok)) continue;
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+function parseEspnUfcCalendarEntry(label: string, startDate: string): EspnUfcEvent | null {
+  const isoDate = startDate.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+  if (!label || !isoDate) return null;
+  const cleanLabel = label.trim();
+  const isFightNight = /\bfight\s+night\b/i.test(cleanLabel);
+  const ppvMatch = !isFightNight ? cleanLabel.match(/\bufc\s+(\d{2,4})\b/i) : null;
+  const ppvNum = ppvMatch ? Number(ppvMatch[1]) : undefined;
+  const headlinerPart = cleanLabel.includes(":")
+    ? cleanLabel.slice(cleanLabel.indexOf(":") + 1)
+    : cleanLabel;
+  return {
+    label: cleanLabel,
+    isoDate,
+    ppvNum,
+    isFightNight,
+    fighterTokens: extractUfcFighterTokens(headlinerPart),
+  };
+}
+
+export async function getEspnUfcCalendar(ctx: ExecutionContext): Promise<EspnUfcEvent[]> {
+  const currentYear = new Date().getUTCFullYear();
+  const years = [currentYear, currentYear - 1, currentYear - 2];
+  const cache = caches.default;
+  const cacheReq = new Request(
+    `https://cache.opensports.internal/espn-ufc-cal-v1/${years.join("-")}`,
+  );
+  const cached = await cache.match(cacheReq);
+  if (cached) {
+    try {
+      return (await cached.json()) as EspnUfcEvent[];
+    } catch {
+      // fall through
+    }
+  }
+
+  const payloads = await Promise.all(
+    years.map(async (yr) => {
+      try {
+        const res = await fetch(
+          `https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard?dates=${yr}`,
+          {
+            headers: { "User-Agent": "OpenSports/0.1" },
+            redirect: "manual",
+            signal: AbortSignal.timeout(7000),
+          },
+        );
+        if (!res.ok) return null;
+        return (await res.json()) as EspnUfcScoreboardApi;
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  const byKey = new Map<string, EspnUfcEvent>();
+  for (const data of payloads) {
+    const entries = data?.leagues?.[0]?.calendar ?? [];
+    for (const item of entries) {
+      if (!item.label || !item.startDate) continue;
+      const parsed = parseEspnUfcCalendarEntry(item.label, item.startDate);
+      if (!parsed) continue;
+      const key = `${parsed.isoDate}|${parsed.label.toLowerCase()}`;
+      if (!byKey.has(key)) byKey.set(key, parsed);
+    }
+  }
+
+  const events = [...byKey.values()].sort((a, b) => a.isoDate.localeCompare(b.isoDate));
+  if (events.length > 0) {
+    ctx.waitUntil(
+      cache.put(
+        cacheReq,
+        new Response(JSON.stringify(events), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": `public, max-age=${ROSTER_CACHE_TTL}`,
+          },
+        }),
+      ),
+    );
+  }
+  return events;
+}
+
+function fighterTokensMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 5 && (a.startsWith(b) || b.startsWith(a))) return true;
+  return false;
+}
+
+export function lookupEspnUfcEvent(
+  calendar: EspnUfcEvent[],
+  rawTitle: string,
+): EspnUfcEvent | null {
+  if (!calendar.length || !rawTitle) return null;
+  const isQueryFn = /\bfight\s+night\b/i.test(rawTitle);
+  if (!isQueryFn) {
+    const ppvMatch = rawTitle.match(/\bufc\s+(\d{2,4})\b/i);
+    if (ppvMatch) {
+      const ppvNum = Number(ppvMatch[1]);
+      const exactPpv = calendar.find((e) => e.ppvNum === ppvNum);
+      if (exactPpv) return exactPpv;
+    }
+  }
+
+  const queryTokens = extractUfcFighterTokens(rawTitle);
+  if (queryTokens.length < 2) return null;
+
+  const yearHint = rawTitle.match(/\b(202\d)\b/)?.[1];
+  let best: EspnUfcEvent | null = null;
+  let bestScore = 0;
+
+  for (const ev of calendar) {
+    if (ev.fighterTokens.length < 2) continue;
+    let matched = 0;
+    for (const et of ev.fighterTokens) {
+      if (queryTokens.some((qt) => fighterTokensMatch(qt, et))) {
+        matched++;
+      }
+    }
+    if (matched < 2) continue;
+    let score = matched * 100;
+    if (isQueryFn === ev.isFightNight) score += 25;
+    if (yearHint && ev.isoDate.startsWith(yearHint)) score += 15;
+    if (score > bestScore || (score === bestScore && best && ev.isoDate > best.isoDate)) {
+      bestScore = score;
+      best = ev;
+    }
+  }
+  return best;
 }
 
 export function inferDomainAndThemeFromLeague(league?: string, sport?: string): {
