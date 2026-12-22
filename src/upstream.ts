@@ -1382,9 +1382,14 @@ export function filterStreams(
     })
     .map((s) => {
       const cleanedTitle = cleanRawNoise(s.title ?? s.description ?? "");
+      const rawName = s.name || fallbackLabel || "HTTP Stream";
+      // Remove decorative magnet emojis from verified HTTPS-only streams so users never confuse them with P2P
+      const cleanName = httpOnly
+        ? rawName.replace(/\s*🧲\s*/g, " ").replace(/\s{2,}/g, " ").trim() || "HTTP Stream"
+        : rawName;
       return {
         ...s,
-        name: s.name || fallbackLabel || "HTTP Stream",
+        name: cleanName,
         title: cleanedTitle || s.title,
       };
     });

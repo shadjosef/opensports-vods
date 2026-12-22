@@ -375,7 +375,7 @@ describe("PNG rendering, stream filtering & Worker route integration", () => {
   it("rejects infoHash, magnet links, and .torrent HTTPS URLs in httpOnly mode", () => {
     const filtered = filterStreams(
       [
-        { name: "Direct CDN", title: "Match 1080p", url: "https://cdn.example.net/match.mp4" },
+        { name: "Direct CDN 🧲 ⚡", title: "Match 1080p", url: "https://cdn.example.net/match.mp4" },
         { name: "Torrent File", title: "Match", url: "https://tracker.example.net/match.torrent" },
         { name: "P2P", title: "Match", infoHash: "abcdef1234567890" },
         { name: "Magnet", title: "Match", url: "magnet:?xt=urn:btih:1234" },
@@ -383,7 +383,7 @@ describe("PNG rendering, stream filtering & Worker route integration", () => {
       true,
     );
     expect(filtered).toHaveLength(1);
-    expect(filtered[0].name).toBe("Direct CDN");
+    expect(filtered[0].name).toBe("Direct CDN ⚡");
   });
 
   it("enforces Mode 1 manifest scoping, route error handling, dynamic discovery, and private stream headers", async () => {

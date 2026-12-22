@@ -1,11 +1,11 @@
-# OpenSports (`v0.1.0`)
+# OpenSports (`v0.1.3`)
 
 A self-hosted Cloudflare Worker providing:
 1. A **pure-TypeScript PNG match poster & 16:9 banner renderer** (zero WASM, backed by Node `zlib` + SIL OFL 1.1 `Barlow Condensed Bold`, supporting logo-free monogram mode or optional team-crest compositing).
 2. A **Stremio / Nuvio sports fixture metadata addon** (`espn:<sport>:<league>:<eventId>`) covering Premier League, Champions League, La Liga, Serie A, Bundesliga, Ligue 1, UFC, Formula 1, NBA, NFL, and NHL.
-3. **Opt-in, experimental self-hosted replay adapters** (disabled by default) for personal deployments wrapping your own upstream Sports Replay, MediaFusion, or Formulio manifests.
+3. **Opt-in, experimental self-hosted replay adapters** (disabled by default) for personal deployments wrapping your own upstream Sports Replay, MediaFusion, or Formulio manifests — including 3-year ESPN UFC calendar enrichment, multi-ID stream merging (`os:ufc:`), unfiltered fighting pagination, NCAA AP-rank cleanup, allowlisted multi-sport Euroleague club crests, and HTTPS-only stream filtering.
 
-> **Important Limitations (`v0.1.0`):**
+> **Important Limitations (`v0.1.3`):**
 > - **Metadata-only mode serves zero streams.** Clicking an `espn:*` fixture in Stremio or Nuvio will show *"No streams were found"* unless an upstream stream resolver supports custom sports event IDs (see [Viren070/AIOStreams#1239](https://github.com/Viren070/AIOStreams/issues/1239)).
 > - **Designed for private self-hosting**, not a shared public multi-tenant service. Cloudflare's Free plan caps Workers at 100,000 requests/day, 10 ms CPU/request, and 50 subrequests/invocation, and cache retention is per-datacenter.
 > - **Third-party data & logos:** ESPN's public endpoints are undocumented and governed by ESPN / Disney Terms of Use. Team logos and league marks belong to their respective rights holders. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
@@ -16,9 +16,13 @@ A self-hosted Cloudflare Worker providing:
 
 Generated locally via `npm run bench` (logo-free monogram mode — works with zero external image requests):
 
-| Matchup Poster (`320×480`) | Nordic / Bright-Pill Contrast (`320×480`) | 16:9 Hero Banner (`512×288`) |
+| Matchup Poster (`320×480`) | Nordic Contrast (`320×480`) | Combat Event (`320×480`) |
 | --- | --- | --- |
-| ![Matchup Poster](docs/samples/poster_matchup.png) | ![Nordic Poster](docs/samples/poster_nordic.png) | ![16:9 Banner](docs/samples/banner_16x9.png) |
+| ![Matchup Poster](docs/samples/poster_matchup.png) | ![Nordic Poster](docs/samples/poster_nordic.png) | ![Combat Poster](docs/samples/poster_combat.png) |
+
+| 16:9 Hero Banner (`512×288`) | 16:9 Collection Hub Cover (`512×288`) |
+| --- | --- |
+| ![16:9 Banner](docs/samples/banner_16x9.png) | ![Hub Cover](docs/samples/hub_cover.png) |
 
 ---
 

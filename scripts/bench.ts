@@ -68,6 +68,18 @@ async function main() {
     }),
   );
 
+  const combat = await timeRuns("320x480 combat event poster", 15, () =>
+    renderPosterPng({
+      theme: "ufc",
+      badge: "UFC 335",
+      topLine: "Oliveira vs. Lopes",
+      pill: "FULL EVENT",
+      date: "13 DEC 2026",
+      monogram1: "MMA",
+      footer: "OPENSPORTS · FULL EVENT",
+    }),
+  );
+
   const hub = await timeRuns("512x288 16:9 hub cover", 15, () =>
     renderHubCoverPng({
       theme: "pl",
@@ -79,9 +91,10 @@ async function main() {
 
   writeFileSync(resolve(outDir, "poster_matchup.png"), poster);
   writeFileSync(resolve(outDir, "poster_nordic.png"), nordic);
+  writeFileSync(resolve(outDir, "poster_combat.png"), combat);
   writeFileSync(resolve(outDir, "banner_16x9.png"), banner);
   writeFileSync(resolve(outDir, "hub_cover.png"), hub);
-  console.log(`\nWrote 4 sample PNGs to ${outDir}`);
+  console.log(`\nWrote 5 sample PNGs to ${outDir}`);
 }
 
 main().catch((err) => {

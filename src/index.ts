@@ -39,7 +39,7 @@ import {
   type RuntimeConfig,
 } from "./upstream";
 
-export const VERSION = "0.1.2";
+export const VERSION = "0.1.3";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
